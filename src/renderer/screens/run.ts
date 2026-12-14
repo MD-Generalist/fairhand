@@ -16,6 +16,7 @@ import { runMeter } from '../../shared/estimate.js';
 import { estimateLine, liveEstimateText, withSetEffort } from '../lib/run-estimate.js';
 import { badgeLabel, isSubscription, kindKey, modelLabel } from '../lib/badge.js';
 import { appendFiles, coversSaved, dropSlot, hasFile, moveBefore, nextRotation, pendingPages, saveRanges, SHEET_ACCEPT, sheetKind, sortByName } from '../lib/sheets.js';
+import { openRegionBatch } from './region-batch.js';
 import { showSettingsTab } from './settings.js';
 
 // 지금 쓰는 답안지 양식에서 이름 칸이 들어오는 자리(3학년·2학년 스캔으로 확인). 다른 양식은 미리보기에서 다시 잡는다
@@ -728,11 +729,9 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     tick();
     // 메인은 창에 초점이 없을 때만 띄운다(다른 창을 보던 사람만 알림이 필요하다)
     const notify = (title: string, body: string) => void api.notify(title, body).catch(() => undefined);
-    try {
-      const r = await api.startRun(폴더, opts);
-      showResult(t('run.result'), t('run.summary', { ok: r.ok.length, failed: r.failed.length, skipped: r.skipped.length }), r);
-      notify(t('run.notify.done', { name: 폴더 }), t('run.summary', { ok: r.ok.length, failed: r.failed.length, skipped: r.skipped.length }));
-    } catch (e) { showError((e as Error).message); notify(t('run.notify.failed', { name: 폴더 }), (e as Error).message); }
+    let res: RunResult | null = null, err: string | null = null;
+    try { res = await api.startRun(폴더, opts); }
+    catch (e) { err = (e as Error).message; }
     finally {
       clearInterval(timer); off(); tick(); running = false;
       // 전사할 장 수와 장 그림의 학생 표시가 이번 전사를 반영하게 새로 읽은 뒤 그린다. 메인이 적은 예상 기록(설정)도 다시 읽는다
@@ -741,6 +740,10 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
       renderCounts(); renderUpload(); renderRun(); renderThumbs(); renderPrivacy();
       await store.refreshSets().catch(() => undefined);
     }
+    if (err !== null) { showError(err); notify(t('run.notify.failed', { name: 폴더 }), err); return; }
+    const summary = t('run.summary', { ok: res!.ok.length, failed: res!.failed.length, skipped: res!.skipped.length });
+    showResult(t('run.result'), summary, res!, { suggestRegions: true });
+    notify(t('run.notify.done', { name: 폴더 }), summary);
   }
 
   /** 전사·AI 채점이 끝난 뒤의 결과 칸: 요약 한 줄, 실패한 장, 엑셀 */
@@ -757,22 +760,40 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     return data.transcripts.reduce((n, tr) => n + qs.filter(q => tr.논술글?.[q]?.trim() && !tr.피드백?.[q]).length, 0);
   }
 
+  /** 피드백을 만들 논술형 글 가운데 아직 미채점 단위가 남은 문항 수 */
+  function unjudgedEssayTodo(): number {
+    if (!data) return 0;
+    const qs = essayQuestions(data.key);
+    return data.transcripts.reduce((n, tr) => n + qs.filter(q => {
+      const k = String(q);
+      return !!tr.논술글?.[k]?.trim() && !tr.피드백?.[k] && data!.key.정량.some(u => u.유형 === '논술형' && u.문항 === q && tr.정량[u.id]?.판정 === '미채점');
+    }).length, 0);
+  }
+
   /**
    * 전사 뒤에 AI를 부르는 일(AI 채점·AI 피드백). 진행·중단·알림은 전사와 같은 통로를 쓴다.
    * AI 채점(2단계)은 미채점 단위가 남은 장만, 그림 없이 전사 글과 정답표를 보내 채점한다. AI 피드백은 피드백이 없는 글만 만든다
    */
   async function aiRun(kind: 'judge' | 'feedback'): Promise<void> {
     if (!data || running || trying) return;
+    if (kind === 'feedback') {
+      const un = unjudgedEssayTodo();
+      if (un && !confirm(t('run.feedbackUnjudgedConfirm', { n: un }))) return;
+    }
     const 폴더 = data.폴더;
+    const profile = store.state.settings.프로필.find(p => p.id === store.state.settings.사용중);
+    const price = priceOf(profile);
     running = true; renderUpload(); renderRun(); renderThumbs(); renderPrivacy(); clear(resultBox);
     const started = Date.now();
-    let done = 0, total = kind === 'judge' ? unjudgedStats().pages : feedbackTodo();
+    let inTok = 0, outTok = 0, done = 0, total = kind === 'judge' ? unjudgedStats().pages : feedbackTodo();
     const tick = () => {
-      progressText.textContent = t(kind === 'judge' ? 'run.judgeProgress' : 'run.feedbackProgress', { done, total, sec: Math.round((Date.now() - started) / 1000) });
+      const tokens = inTok || outTok ? t('run.tokens', { in: inTok, out: outTok }) : '';
+      const cost = price && (inTok || outTok) ? t('run.costEstimate', { cost: costUsd(price, inTok, outTok).toFixed(2) }) : '';
+      progressText.textContent = t(kind === 'judge' ? 'run.judgeProgress' : 'run.feedbackProgress', { done, total, sec: Math.round((Date.now() - started) / 1000), tokens, cost });
       progressBar.max = Math.max(total, 1); progressBar.value = done;
     };
     const timer = setInterval(tick, 1000);
-    const off = api.onProgress((e: ProgressEvent) => { done = e.done; total = e.total; tick(); });
+    const off = api.onProgress((e: ProgressEvent) => { done = e.done; total = e.total; inTok += e.inputTokens ?? 0; outTok += e.outputTokens ?? 0; tick(); });
     tick();
     const notify = (title: string, body: string) => void api.notify(title, body).catch(() => undefined);
     let r: JudgeResult | FeedbackResult | null = null, error: string | null = null;
@@ -792,12 +813,20 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     notify(t(kind === 'judge' ? 'run.notify.judged' : 'run.notify.feedbackDone', { name: 폴더 }), summary);
   }
 
-  function showResult(title: string, summary: string, r: Pick<RunResult, 'failed' | '엑셀' | '엑셀오류'>): void {
+  function showResult(title: string, summary: string, r: Pick<RunResult, 'failed' | '엑셀' | '엑셀오류'>, opts: { suggestRegions?: boolean } = {}): void {
     clear(resultBox);
     const box = el('div', { class: 'card' }, el('h3', {}, title), el('div', {}, summary));
     if (r.failed.length) box.append(el('table', {}, el('tr', {}, el('th', {}, t('run.col.page')), el('th', {}, t('run.col.error'))), ...r.failed.map(f => el('tr', {}, el('td', {}, tag(f.page)), el('td', {}, f.error)))));
     if (r.엑셀) box.append(el('div', { class: 'row' }, t('run.excel'), el('span', { class: 'path' }, r.엑셀), el('button', { onclick: () => api.revealPath(r.엑셀!).catch(e => showError(e.message)) }, t('common.reveal'))));
     if (r.엑셀오류) box.append(el('div', { class: 'band warn' }, t('common.excelFailed', { error: r.엑셀오류 })));
+    // 처음 전사를 마쳤는데 답 칸이 하나도 없으면 여러 장 종합 AI 답 칸 잡기를 안내한다(자동으로 보내지는 않는다)
+    if (opts.suggestRegions && data && data.transcripts.length && !Object.keys(data.key.답영역 ?? {}).length) {
+      const cur = data;
+      const band = el('div', { class: 'band info region-note' },
+        el('span', {}, t('run.regionSuggest', { n: cur.transcripts.length })),
+        el('button', { class: 'small', onclick: () => openRegionBatch({ data: cur, onSaved: (key, n) => { if (data?.폴더 === cur.폴더) data.key = key; band.remove(); showInfo(t('region.batch.saved', { n })); } }) }, t('region.batch.open')));
+      box.append(band);
+    }
     box.append(el('div', { class: 'row' }, el('button', { class: 'primary', onclick: () => ctx.goTo('review') }, t('run.goReview'))));
     resultBox.append(box);
   }
@@ -900,6 +929,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     const confirmed = data.key.확인?.완료 === true;
     tryInput.disabled = running || trying || !confirmed;
     const pending = pendingPages(data.pages, data.transcripts).length, un = unjudgedStats();
+    const hasEssay = essayQuestions(data.key).length > 0;
     const s = store.state.settings, estimate = running ? '' : estimateLine(withSetEffort(s.프로필.find(p => p.id === s.사용중), data.key.노력), s.전사기록, pending, s.동시장수);
     put(runBox,
       el('div', { class: 'run-ai' }, aiLine(), modeRow(), effortRow(), el('div', {}, t('run.pending', { n: pending, done: data.pages.length - pending })),
@@ -909,9 +939,11 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
         el('button', { class: 'primary', disabled: running || trying || !confirmed || !data.pages.length, onclick: () => void run({ force: false }) }, t('run.start')),
         // 전사가 끝나도 이어서 돌리지 않는다: 선생님이 전사를 훑어본 뒤 누를 수 있게 단추를 따로 둔다
         el('button', { class: un.pages && !pending ? 'primary' : '', disabled: running || trying || !confirmed || !un.pages, onclick: () => void aiRun('judge') }, t('run.judge')),
-        essayQuestions(data.key).length ? el('button', { disabled: running || trying || !confirmed || !feedbackTodo(), title: t('run.feedbackTitle'), onclick: () => void aiRun('feedback') }, t('run.feedback')) : null,
+        // 논술형 문항이 없는 세트에서도 기능이 있다는 것이 보이게 단추를 늘 두고, 없을 때는 비활성화해 안내한다
+        el('button', { disabled: running || trying || !confirmed || !hasEssay || !feedbackTodo(), title: t(hasEssay ? 'run.feedbackTitle' : 'run.feedbackNoEssay'), onclick: () => void aiRun('feedback') }, t('run.feedback')),
         el('button', { class: 'danger', disabled: !running, onclick: () => api.cancelRun().catch(e => showError(e.message)) }, t('run.cancel')),
         progressBar, progressText),
+      hasEssay ? null : el('div', { class: 'muted' }, t('run.feedbackNoEssay')),
       el('div', { class: 'muted' }, t('run.startHelp')),
       el('div', { class: 'muted' }, t('run.twoStepHelp')),
       // 처음 쓰는 사람에게는 '전사 시작' 하나면 되어 답 위치 받기와 다시 전사할 장은 접어 둔다. 전사 칸을 다시 그려도 사용자가 연 상태는 그대로

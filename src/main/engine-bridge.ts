@@ -20,12 +20,12 @@ import { essayFeedback } from '../engine/feedback.js';
 import { judgePage } from '../engine/judge.js';
 import { draftKey, reviseKeyDraft, type KeyDraftInput, type KeyReviseInput } from '../engine/keydraft.js';
 import { imageToSend, regionImageToSend, type JpegMasker } from '../engine/privacy.js';
-import { findRegions, type FoundRegions } from '../engine/regions.js';
+import { combineRegions, findRegions, needsMoreRegionSamples, pickRegionSamplePages, REGION_SAMPLE_MAX, REGION_SAMPLE_MIN, type FoundRegions } from '../engine/regions.js';
 import { EngineError, userFacingMessage, type Effort, type TranscribeProvider } from '../engine/provider.js';
 import { FEEDBACK_RULES, JUDGE_RULES, loadRules, ONE_STEP_RULES, TRANSCRIBE_RULES } from '../engine/rules.js';
 import { claudeStatus, locateClaude } from '../engine/status.js';
 import { transcribePage, transcribeSet } from '../engine/transcribe.js';
-import { DEFAULT_EFFORT, DEFAULT_MODEL, type CaseResult, type CaseRevertResult, type CliStatusView, type FeedbackResult, type JudgeResult, type KeyDraftResult, type Profile, type ProgressEvent, type RejudgeResult, type RunResult, type SaveKeyResult, type UnitResultsResult } from '../shared/ipc.js';
+import { DEFAULT_EFFORT, DEFAULT_MODEL, type CaseResult, type CaseRevertResult, type CliStatusView, type FeedbackResult, type JudgeResult, type KeyDraftResult, type MultiRegionResult, type Profile, type ProgressEvent, type RejudgeResult, type RunResult, type SaveKeyResult, type UnitResultsResult } from '../shared/ipc.js';
 import { addRun, runMeter, statKey, type RunStat } from '../shared/estimate.js';
 import { openInstall, openLogin } from './launch.js';
 import { rebuildResult, saveKeyFile } from './results.js';
@@ -33,6 +33,19 @@ import type { SecretStore } from './secrets.js';
 import type { SettingsStore } from './settings.js';
 
 const changeText = (cs: Change[]) => cs.map(c => `${c.단위} ${c.이전}→${c.이후}`);
+const FATAL_ENGINE: ReadonlySet<string> = new Set(['signed-out', 'not-installed', 'needs-update']);
+
+/** 일꾼 n개로 항목을 나눠 돌린다. fn이 false를 돌려주거나 signal이 중단되면 새 항목을 더 시작하지 않는다 */
+async function runPool<T>(items: T[], concurrency: number, signal: AbortSignal, fn: (item: T) => Promise<boolean>): Promise<void> {
+  let next = 0, stop = false;
+  const worker = async (): Promise<void> => {
+    while (!stop && !signal.aborted && next < items.length) {
+      if (!(await fn(items[next++]!))) stop = true;
+    }
+  };
+  const n = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+  await Promise.all(Array.from({ length: n }, worker));
+}
 
 /** 채점 내용(단위·정답·허용·핵심)의 비교용 서명. 키 순서와 상관없고, 요소형이 아닌 '유형'은 판정에 영향이 없어 뺀다(옛 정답표엔 유형이 없다) */
 function contentSig(k: AnswerKey): string {
@@ -211,6 +224,72 @@ export class EngineBridge {
     catch { throw new DataError(`${pageTag(page)} 장의 그림 파일이 없습니다`); }
     const image = (await regionImageToSend(jpeg, key, this.deps.maskJpeg)).toString('base64');
     return this.exclusive(async signal => findRegions(await this.provider(), { imageJpegBase64: image, key, transcript, 단위: ids, effort: await this.effortFor(key) }, signal));
+  }
+
+  /**
+   * 여러 장 답 칸 종합: 전사한 답안지 중 답이 많이 쓰인 3장으로 시작해 단위마다 중앙값 상자를 구한다.
+   * 흩어짐이 크거나 절반 미만으로 찾은 단위가 있으면 최대 8장까지 표본을 늘린다.
+   * 모든 장은 신원 영역(과 설정한 이름 칸)을 칠한 뒤 보내며, 정답은 보내지 않는다
+   */
+  async findAnswerRegionsMulti(setDir: string, 단위: string[], onProgress?: (e: ProgressEvent) => void): Promise<MultiRegionResult> {
+    return this.exclusive(async signal => {
+      const { key, transcripts } = await this.confirmedSet(setDir);
+      const pageSet = new Set(await listPages(setDir));
+      const available = transcripts.filter(t => pageSet.has(t.page));
+      if (!available.length) throw new DataError('전사한 답안지 그림이 없어 답 칸을 찾을 수 없습니다');
+      const want = new Set(단위);
+      const ids = [...key.정량, ...key.정성].map(u => u.id).filter(id => want.has(id));
+      if (!ids.length) throw new DataError('답 칸을 찾을 단위가 없습니다');
+      const byPage = new Map(available.map(t => [t.page, t]));
+      const provider = await this.provider(), effort = await this.effortFor(key), rules = await loadRules('regions-v1');
+      const 동시 = (await this.deps.settings.load()).동시장수;
+      const results: FoundRegions[] = [];
+      const tried = new Set<number>();
+      let done = 0, 실패 = 0, firstErr: unknown = null, fatal = false;
+
+      const runBatch = async (pages: number[], total: number): Promise<void> => {
+        for (const p of pages) tried.add(p);
+        await runPool(pages, 동시, signal, async page => {
+          try {
+            let jpeg: Buffer;
+            try { jpeg = await readFile(path.join(setDir, 'pages', pageImageName(page))); }
+            catch { throw new DataError(`${pageTag(page)} 장의 그림 파일이 없습니다`); }
+            const image = (await regionImageToSend(jpeg, key, this.deps.maskJpeg)).toString('base64');
+            const found = await findRegions(provider, { imageJpegBase64: image, key, transcript: byPage.get(page)!, 단위: ids, effort }, signal, rules);
+            results.push(found);
+            onProgress?.({ page, done: ++done, total });
+            return true;
+          } catch (e) {
+            if (e instanceof EngineError && e.kind === 'cancelled') return false;
+            실패++;
+            firstErr ??= e;
+            onProgress?.({ page, done: ++done, total, error: userFacingMessage(e) });
+            if ((e instanceof EngineError && FATAL_ENGINE.has(e.kind)) || e instanceof DataError) { fatal = true; return false; }
+            return true;
+          }
+        });
+      };
+
+      const first = pickRegionSamplePages(key, available, ids, Math.min(REGION_SAMPLE_MIN, available.length));
+      await runBatch(first, first.length);
+      let combined = combineRegions(results, ids);
+      const cap = Math.min(REGION_SAMPLE_MAX, available.length);
+      if (!signal.aborted && !fatal && tried.size < cap && needsMoreRegionSamples(combined, ids)) {
+        const more = pickRegionSamplePages(key, available, ids, cap - tried.size, tried);
+        if (more.length) {
+          await runBatch(more, tried.size + more.length);
+          combined = combineRegions(results, ids);
+        }
+      }
+      if (signal.aborted) throw new EngineError('cancelled', '중단됨');
+      if (!results.length && firstErr) throw firstErr;
+      return {
+        영역: Object.fromEntries(ids.map(id => [id, combined[id]?.영역 ?? null])),
+        상세: Object.fromEntries(ids.map(id => [id, { 일치: combined[id]?.일치 ?? 0, 전체: combined[id]?.전체 ?? 0 }])),
+        장수: results.length,
+        실패,
+      };
+    });
   }
 
   /** 다음 전사의 예상 시간·비용에 쓸 기록을 설정에 더한다(AI 설정마다). 예상에만 쓰므로 적지 못해도 전사 결과는 그대로 둔다 */
@@ -431,37 +510,39 @@ export class EngineBridge {
 
   /**
    * 글만 보내는 AI 채점(2단계, judge-v1). 미채점이면 미채점 단위가 남은 장만, 그 단위만 채점한다('AI 채점'). 아니면 고른 장의 모든 단위('모델로 다시 판정').
-   * 전사와 같은 실행 표시를 써서 동시에 돌지 않는다
+   * 설정의 동시 장 수만큼 한꺼번에 처리하고, 전사와 같은 실행 표시를 써서 동시에 돌지 않는다
    */
   async judgeWithModel(setDir: string, pages: number[] | undefined, onProgress: (e: ProgressEvent) => void, opts: { 미채점?: boolean } = {}): Promise<JudgeResult> {
-    if (this.current) throw new DataError('이미 실행 중입니다. 끝나거나 중단된 뒤 다시 하세요');
-    const ac = this.current = new AbortController();
-    try {
+    return this.exclusive(async signal => {
       const { key, transcripts } = await this.confirmedSet(setDir);
       const todo = transcripts.filter(t => (!pages || pages.includes(t.page)) && (!opts.미채점 || unjudgedUnits(key, t).length > 0));
       if (!todo.length) throw new DataError(opts.미채점 ? '미채점 단위가 남은 장이 없습니다' : '다시 판정할 전사가 없습니다');
       const provider = await this.provider();
       const effort = await this.effortFor(key);
       const rules = await loadRules(JUDGE_RULES);
+      const 동시 = (await this.deps.settings.load()).동시장수;
       const 바뀐장: RejudgeResult['바뀐장'] = [], failed: JudgeResult['failed'] = [], 다시확인: number[] = [];
       let done = 0;
-      for (const t of todo) {
-        if (ac.signal.aborted) break;
+      await runPool(todo, 동시, signal, async t => {
         try {
-          const r = await judgePage(provider, key, rules, t, ac.signal, effort, { 미채점만: opts.미채점 === true });
+          const r = await judgePage(provider, key, rules, t, signal, effort, { 미채점만: opts.미채점 === true });
           if (r.transcript !== t) await this.saveRejudged(setDir, key, r.transcript, [...new Set([...r.changes.map(c => c.단위), ...r.답바뀜])], 다시확인);
           if (r.changes.length || r.답바뀜.length) 바뀐장.push({ page: t.page, 변경: [...changeText(r.changes), ...r.답바뀜.filter(id => !r.changes.some(c => c.단위 === id)).map(id => `${id} 답 옮김`)] });
           onProgress({ page: t.page, done: ++done, total: todo.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
+          return true;
         } catch (e) {
-          if (e instanceof EngineError && e.kind === 'cancelled') break;
+          if (e instanceof EngineError && e.kind === 'cancelled') return false;
           const error = userFacingMessage(e);
           failed.push({ page: t.page, error });
           onProgress({ page: t.page, done: ++done, total: todo.length, error });
-          if (e instanceof EngineError && ['signed-out', 'not-installed', 'needs-update'].includes(e.kind)) break;
+          return !(e instanceof EngineError && FATAL_ENGINE.has(e.kind));
         }
-      }
+      });
+      바뀐장.sort((a, b) => a.page - b.page);
+      failed.sort((a, b) => a.page - b.page);
+      다시확인.sort((a, b) => a - b);
       return { 바뀐장, failed, 다시확인, ...await this.rebuildSafe(setDir) };
-    } finally { this.current = null; }
+    });
   }
 
   /**
@@ -469,71 +550,71 @@ export class EngineBridge {
    * 저장하지 않는다: 선생님이 읽고 고친 뒤 장을 저장할 때 함께 저장된다
    */
   async feedbackPage(setDir: string, raw: unknown, 문항: number): Promise<EssayFeedback> {
-    if (this.current) throw new DataError('이미 실행 중입니다. 끝나거나 중단된 뒤 다시 하세요');
-    const ac = this.current = new AbortController();
-    try {
+    return this.exclusive(async signal => {
       const { key } = await this.confirmedSet(setDir);
       if (!essayQuestions(key).includes(문항)) throw new DataError(`${문항}번은 논술형 문항이 아닙니다`);
       const t = parseTranscript(JSON.stringify(raw), '검토 화면');
-      return (await essayFeedback(await this.provider(), key, await loadRules(FEEDBACK_RULES), t, 문항, ac.signal, await this.effortFor(key))).피드백;
-    } finally { this.current = null; }
+      return (await essayFeedback(await this.provider(), key, await loadRules(FEEDBACK_RULES), t, 문항, signal, await this.effortFor(key))).피드백;
+    });
   }
 
   /**
    * 채점 실행의 'AI 피드백': 글 전체가 있고 피드백이 아직 없는 장·문항만 만들어 저장한다(선생님이 고친 피드백을 덮어쓰지 않는다).
-   * 판정은 바꾸지 않으므로 확인 표시도 그대로 둔다
+   * 장 단위로 묶어 설정의 동시 장 수만큼 한꺼번에 처리하고(같은 장의 여러 문항은 차례로 저장해 덮어쓰지 않게), 판정과 확인 표시는 그대로 둔다
    */
   async feedbackAll(setDir: string, onProgress: (e: ProgressEvent) => void): Promise<FeedbackResult> {
-    if (this.current) throw new DataError('이미 실행 중입니다. 끝나거나 중단된 뒤 다시 하세요');
-    const ac = this.current = new AbortController();
-    try {
+    return this.exclusive(async signal => {
       const { key, transcripts } = await this.confirmedSet(setDir);
       const qs = essayQuestions(key).map(String);
-      const todo = transcripts.flatMap(t => qs.filter(q => t.논술글?.[q]?.trim() && !t.피드백?.[q]).map(q => ({ t, q })));
-      if (!todo.length) throw new DataError('피드백을 만들 글이 없습니다(논술형 글 전체가 있는 장은 모두 피드백이 있습니다)');
+      const perPage = transcripts.map(t => ({ t, qs: qs.filter(q => t.논술글?.[q]?.trim() && !t.피드백?.[q]) })).filter(x => x.qs.length > 0);
+      const total = perPage.reduce((n, x) => n + x.qs.length, 0);
+      if (!total) throw new DataError('피드백을 만들 글이 없습니다(논술형 글 전체가 있는 장은 모두 피드백이 있습니다)');
       const provider = await this.provider(), rules = await loadRules(FEEDBACK_RULES), effort = await this.effortFor(key);
-      const latest = new Map(transcripts.map(t => [t.page, t]));
+      const 동시 = (await this.deps.settings.load()).동시장수;
       const failed: FeedbackResult['failed'] = [];
       let done = 0, 만든 = 0;
-      for (const { t, q } of todo) {
-        if (ac.signal.aborted) break;
-        try {
-          const r = await essayFeedback(provider, key, rules, t, Number(q), ac.signal, effort);
-          const cur = latest.get(t.page)!, next = { ...cur, 피드백: { ...cur.피드백, [q]: r.피드백 } };
-          await saveTranscript(setDir, next);
-          latest.set(t.page, next); 만든++; // 한 장에 논술형 문항이 여럿이면 앞 문항의 피드백을 지우지 않게
-          onProgress({ page: t.page, done: ++done, total: todo.length, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
-        } catch (e) {
-          if (e instanceof EngineError && e.kind === 'cancelled') break;
-          const error = userFacingMessage(e);
-          failed.push({ page: t.page, error });
-          onProgress({ page: t.page, done: ++done, total: todo.length, error });
-          if (e instanceof EngineError && ['signed-out', 'not-installed', 'needs-update'].includes(e.kind)) break;
+      await runPool(perPage, 동시, signal, async ({ t, qs: pageQs }) => {
+        let cur = t;
+        for (const q of pageQs) {
+          if (signal.aborted) return false;
+          try {
+            const r = await essayFeedback(provider, key, rules, cur, Number(q), signal, effort);
+            const next = { ...cur, 피드백: { ...cur.피드백, [q]: r.피드백 } };
+            await saveTranscript(setDir, next);
+            cur = next; 만든++;
+            onProgress({ page: t.page, done: ++done, total, inputTokens: r.inputTokens, outputTokens: r.outputTokens });
+          } catch (e) {
+            if (e instanceof EngineError && e.kind === 'cancelled') return false;
+            const error = userFacingMessage(e);
+            failed.push({ page: t.page, error: qs.length > 1 ? `${q}번: ${error}` : error });
+            onProgress({ page: t.page, done: ++done, total, error });
+            if (e instanceof EngineError && FATAL_ENGINE.has(e.kind)) return false;
+          }
         }
-      }
+        return true;
+      });
+      failed.sort((a, b) => a.page - b.page);
       return { 만든, failed, ...(만든 ? await this.rebuildSafe(setDir) : {}) };
-    } finally { this.current = null; }
+    });
   }
 
   running(): boolean { return this.current !== null; }
   cancel(): void { this.current?.abort(); }
 
   async startRun(setDir: string, opts: { pages?: number[]; force?: boolean }, onProgress: (e: ProgressEvent) => void): Promise<RunResult> {
-    if (this.current) throw new DataError('이미 실행 중입니다. 끝나거나 중단된 뒤 다시 하세요');
-    const ac = this.current = new AbortController(); // 확인·목록 읽기(await) 전에 잡아 두어야 동시에 두 번 시작하지 못한다
-    try {
+    return this.exclusive(async signal => {
       const { key } = await this.confirmedSet(setDir);
       const pages = opts.pages ?? await listPages(setDir);
       if (!pages.length) throw new DataError('pages 폴더에 답안지 그림이 없습니다. 답안지 PDF를 먼저 올리세요');
       const provider = await this.provider(), profile = await this.profile(), rules = await this.rulesFor(key), effort = await this.effortFor(key), roster = await this.rosterOrNull(), 위치 = await this.positions();
       const 동시 = (await this.deps.settings.load()).동시장수;
       const meter = runMeter(); // 장마다 걸린 시간·토큰(다음 전사의 예상 시간·비용에 쓴다)
-      const r = await transcribeSet(provider, setDir, key, rules, pages, ac.signal, { force: opts.force, onProgress: e => { meter.add(e); onProgress(e); }, effort, maskJpeg: this.deps.maskJpeg, roster, 위치, 동시, 지문: await readSourceText(setDir) });
+      const r = await transcribeSet(provider, setDir, key, rules, pages, signal, { force: opts.force, onProgress: e => { meter.add(e); onProgress(e); }, effort, maskJpeg: this.deps.maskJpeg, roster, 위치, 동시, 지문: await readSourceText(setDir) });
       await this.recordRun({ ...profile, 노력: effort }, meter.stat);
       const result: RunResult = { ...r };
       try { result.엑셀 = (await rebuildResult(setDir, await this.roster(), { version: this.deps.version })).엑셀; }
       catch (e) { result.엑셀오류 = e instanceof Error ? e.message : String(e); }
       return result;
-    } finally { this.current = null; }
+    });
   }
 }

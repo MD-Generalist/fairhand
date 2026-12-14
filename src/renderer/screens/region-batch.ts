@@ -39,9 +39,11 @@ export function openRegionBatch(o: RegionBatchOpts): void {
   let sel = order.find(id => !initial[id]) ?? order[0]!;
   let dragging: MaskRect | null = null;
   let busy = false, allowClose = false, asking = false;
-  let finding = false, findStarted = 0, findTimer: ReturnType<typeof setInterval> | undefined;
-  /** 마지막 AI 찾기에서 찾지 못한 단위(목록에 알린다) */
+  let finding = false, findStarted = 0, findDone = 0, findTotal = 0, findTimer: ReturnType<typeof setInterval> | undefined;
+  let offProgress: (() => void) | null = null;
+  /** 마지막 AI 찾기에서 찾지 못한 단위(목록에 알린다)와 단위별 일치 장 수 */
   let notFound = new Set<string>();
+  let aiMatch: Record<string, { 일치: number; 전체: number }> = {};
 
   // 영역을 잡는 기준 장은 지금 창과 같은 전사된 첫 장. 겹쳐 볼 다른 장은 익명 순서로 몇 장
   const first = Math.min(...pages);
@@ -150,7 +152,10 @@ export function openRegionBatch(o: RegionBatchOpts): void {
       const on = id === sel, has = !!regions[id], ai = !!draft.ai[id];
       r.btn.classList.toggle('active', on); r.btn.classList.toggle('has', has); r.btn.classList.toggle('ai', ai);
       if (on) r.btn.setAttribute('aria-current', 'true'); else r.btn.removeAttribute('aria-current');
-      r.mark.textContent = ai ? t('region.batch.aiPending') : has ? `✓ ${t('region.batch.has')}` : notFound.has(id) ? t('region.batch.aiNotFound') : t('region.batch.missing');
+      const m = aiMatch[id];
+      r.mark.textContent = ai
+        ? (m && m.전체 > 1 ? t('region.batch.aiMatch', { match: m.일치, total: m.전체 }) : t('region.batch.aiPending'))
+        : has ? `✓ ${t('region.batch.has')}` : notFound.has(id) ? t('region.batch.aiNotFound') : t('region.batch.missing');
     }
     count.textContent = t('region.batch.count', { n: regionCount(order, regions), total: order.length });
     const u = info.get(sel)!;
@@ -167,7 +172,8 @@ export function openRegionBatch(o: RegionBatchOpts): void {
     const n = Object.keys(changes()).length;
     saveBtn.disabled = busy || !n;
     closeBtn.disabled = busy;
-    if (finding) status.textContent = t('region.batch.aiFinding', { sec: Math.round((Date.now() - findStarted) / 1000) });
+    const sec = Math.round((Date.now() - findStarted) / 1000);
+    if (finding) status.textContent = findTotal > 1 ? t('region.batch.aiFindingMulti', { done: findDone, total: findTotal, sec }) : t('region.batch.aiFinding', { sec });
     else if (!busy && !status.classList.contains('error')) status.textContent = [n ? t('region.batch.changes', { n }) : t('region.batch.noChanges'), ...(p ? [t('region.batch.aiPendingCount', { n: p })] : [])].join(' · ');
     sheetButtons.forEach((b, i) => { b.classList.toggle('active', i === sheet); b.setAttribute('aria-pressed', String(i === sheet)); });
     draw();
@@ -211,25 +217,28 @@ export function openRegionBatch(o: RegionBatchOpts): void {
   }
 
   /**
-   * 지금 보는 장을 보내 AI 제안을 받는다. 답 칸이 없는 단위만 묻고, 모두 잡혀 있으면 다시 제안받을지 묻는다.
+   * 전사한 여러 장(3~8장)을 종합해 AI 제안을 받는다. 답 칸이 없는 단위만 묻고, 모두 잡혀 있으면 다시 제안받을지 묻는다.
    * 제안은 저장하지 않고 그림 위에 따로 보인다. 받을지는 선생님이 정한다
    */
   async function findWithAi(): Promise<void> {
     if (busy) return;
     const missing = order.filter(id => !draft.regions[id]);
     if (!missing.length && !confirm(t('region.batch.aiAgain'))) return;
-    const targets = missing.length ? missing : order, page = sheets[sheet]!.page;
-    busy = finding = true; findStarted = Date.now(); clearError();
+    const targets = missing.length ? missing : order;
+    busy = finding = true; findStarted = Date.now(); findDone = 0; findTotal = Math.min(3, d.transcripts.length); clearError();
+    offProgress = api.onProgress(e => { findDone = e.done; findTotal = e.total; if (dlg.open) render(); });
     findTimer = setInterval(render, 1000);
     render();
     try {
-      const found = await api.findAnswerRegions(d.폴더, page, targets);
+      const res = await api.findAnswerRegionsMulti(d.폴더, targets);
       if (!dlg.open) return;
-      notFound = new Set(targets.filter(id => !found[id]));
-      draft = addSuggestions(draft, found, sel);
+      aiMatch = { ...aiMatch, ...res.상세 };
+      notFound = new Set(targets.filter(id => !res.영역[id]));
+      draft = addSuggestions(draft, res.영역, sel);
     } catch (e) {
       showError((e as Error).message);
     } finally {
+      offProgress?.(); offProgress = null;
       clearInterval(findTimer); busy = finding = false;
       if (dlg.open) pick(draft.ai[sel] ? sel : nextSuggestion(order, draft.ai, sel) ?? sel);
     }
@@ -321,6 +330,7 @@ export function openRegionBatch(o: RegionBatchOpts): void {
     // 브라우저가 Esc를 거듭 누른 것을 막지 않고 창을 닫는 경우가 있다. 묻지 않고 닫혔으면 다시 열고 묻는다
     if (!allowClose) { dlg.showModal(); void requestClose(); return; }
     document.removeEventListener('keydown', onKey);
+    offProgress?.(); offProgress = null;
     clearInterval(findTimer);
     if (finding) void api.cancelRun(); // 창이 닫히면 돌던 찾기도 멈춘다
     for (const img of imgs.values()) img.src = '';

@@ -32,10 +32,10 @@ export function parseTranscript(text: string, where: string): Transcript {
     const ok = t.논술글 && typeof t.논술글 === 'object' && !Array.isArray(t.논술글) ? Object.entries(t.논술글).filter(([, v]) => typeof v === 'string') : [];
     if (ok.length) t.논술글 = Object.fromEntries(ok); else delete t.논술글;
   }
-  // 피드백도 채점에 쓰지 않는 칸이라 모양이 틀린 항목은 버린다
+  // 피드백도 채점에 쓰지 않는 칸이라 모양이 틀리거나 글이 빈 항목은 버린다(지운 피드백이 엑셀 빈 행으로 남지 않게)
   if (t.피드백 !== undefined) {
     const ok = t.피드백 && typeof t.피드백 === 'object' && !Array.isArray(t.피드백)
-      ? Object.entries(t.피드백).filter(([, v]: [string, any]) => v && typeof v.글 === 'string' && typeof v.규칙 === 'string' && typeof v.일시 === 'string') : [];
+      ? Object.entries(t.피드백).filter(([, v]: [string, any]) => v && typeof v.글 === 'string' && v.글.trim() !== '' && typeof v.규칙 === 'string' && typeof v.일시 === 'string') : [];
     if (ok.length) t.피드백 = Object.fromEntries(ok.map(([q, v]: [string, any]) => [q, { 글: v.글, 규칙: v.규칙, 일시: v.일시, ...(v.확인 === true ? { 확인: true } : {}) }]));
     else delete t.피드백;
   }

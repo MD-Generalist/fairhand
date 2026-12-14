@@ -128,7 +128,9 @@ export async function writeResultXlsx(key: AnswerKey, rows: Row[], unmatched: Ro
   finish(ws, { widths: { 4: 20 }, students: true });
 
   // 긴 글이라 결과 시트의 열 대신 학생·문항마다 한 행으로 따로 둔다
-  const fb = all.flatMap(r => Object.entries((r.page !== null && info.피드백?.get(r.page)) || {}).map(([q, f]) => ({ r, q, f })));
+  const fb = all.flatMap(r => Object.entries((r.page !== null && info.피드백?.get(r.page)) || {})
+    .filter(([, f]) => f.글.trim() !== '')
+    .map(([q, f]) => ({ r, q, f })));
   if (fb.length) {
     ws = wb.addWorksheet('AI 피드백');
     ws.addRow([...WHO, '문항', '선생님 확인', '피드백']);

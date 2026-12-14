@@ -68,6 +68,8 @@ export interface RejudgeResult { 바뀐장: { page: number; 변경: string[] }[]
 export interface JudgeResult extends RejudgeResult { failed: { page: number; error: string }[] }
 /** AI 피드백 일괄 결과. 만든: 새로 만든 장·문항 수 */
 export interface FeedbackResult { 만든: number; failed: { page: number; error: string }[]; 엑셀?: string; 엑셀오류?: string }
+/** 여러 장을 종합한 AI 답 칸 제안 결과. 상세: 단위마다 몇 장 중 몇 장에서 찾았는지, 장수: 종합한 장 수, 실패: 실패한 장 수 */
+export interface MultiRegionResult { 영역: Record<string, MaskRect | null>; 상세: Record<string, { 일치: number; 전체: number }>; 장수: number; 실패: number }
 /** 사례 기록 결과. 판정변경: 바뀐 장마다 그 단위의 이전·이후(되돌리기에 쓴다), 이전사례: 이 기록이 바꿔 쓴 같은 답의 사례 */
 export interface CaseResult extends RejudgeResult { 판정변경: CaseChange[]; 이전사례?: Case }
 /** 되돌리기 결과. 사례: 지운 사례 수, 복원: 이전 값으로 돌린 판정 수, 건너뜀: 그사이 바뀌어 그대로 둔 판정 수 */
@@ -98,7 +100,7 @@ export const CHANNELS = {
   listSets: 'set:list', createSet: 'set:create', deleteSet: 'set:delete', listTrash: 'trash:list', restoreSet: 'trash:restore', purgeSet: 'trash:purge', readSet: 'set:read', saveKey: 'set:save-key', importKey: 'set:import-key', exportKey: 'set:export-key', attachSource: 'set:attach-source', readSourceText: 'set:source-text', saveSourceText: 'set:save-source-text', exportAnswerPdf: 'set:export-answer-pdf', exportCriteria: 'set:export-criteria',
   draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
   saveTranscript: 'review:save', buildResult: 'review:build-result', openResult: 'review:open-result', buildCumulative: 'review:build-cumulative', setUnitResults: 'review:unit-results',
-  setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
+  setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', findAnswerRegionsMulti: 'ai:find-regions-multi', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
   applyCase: 'case:apply', revertCase: 'case:revert', removeCase: 'case:remove', rejudge: 'judge:rule', judgeWithModel: 'judge:model', feedbackPage: 'feedback:page', feedbackAll: 'feedback:all',
   updateStatus: 'update:status', checkUpdate: 'update:check', downloadUpdate: 'update:download', installUpdate: 'update:install',
   createSampleSet: 'sample:create', makeDefaultSemester: 'semester:make-default',
@@ -178,6 +180,8 @@ export interface GeulnunApi {
   setAnswerRegions(폴더: string, 변경: Record<string, MaskRect | null>): Promise<AnswerKey>;
   /** AI가 한 장에서 단위마다 답 칸을 찾아 제안한다(신원 영역은 가려 보낸다). 정답표는 쓰지 않는다. 찾지 못한 단위는 null. 중단은 cancelRun */
   findAnswerRegions(폴더: string, page: number, 단위: string[]): Promise<Record<string, MaskRect | null>>;
+  /** AI가 전사한 여러 장(3~8장)을 종합해 단위마다 답 칸을 제안한다(신원 영역은 가려 보낸다). 진행은 onProgress, 중단은 cancelRun */
+  findAnswerRegionsMulti(폴더: string, 단위: string[]): Promise<MultiRegionResult>;
   /** 이미 전사한 장을 명단과 맞춘다(이 PC 안에서만) */
   matchRoster(폴더: string): Promise<RejudgeResult>;
   /** 결정적 재판정(모델 호출 없음) */

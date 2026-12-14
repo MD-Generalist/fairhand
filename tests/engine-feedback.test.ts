@@ -36,24 +36,30 @@ test('feedbackRequest: 그 문항의 글·요소·판정만 보내고 신원과 
   assert.throws(() => feedbackRequest(key, rules, { ...t, 논술글: undefined }, 9), /9번 글 전체가 없습니다/);
 });
 
-test('feedbackText: 인용은 공백 차이만 허용하고, 선생님이 고칠 글 하나로 만든다', () => {
+test('feedbackText: 인용은 공백·바깥 따옴표 차이만 허용하고, 빈 요약은 거절하며 선생님이 고칠 글 하나로 만든다', () => {
   assert.equal(feedbackText(out('배움은 삶이다'), essay),
     '주장이 분명해요.\n\n잘한 점\n- "배움은 삶이다": 인용을 잘 살렸어요.\n\n고칠 점\n- 교사의 역할을 뜻하는 말을 더 생각해 보세요.');
+  // 모델이 quote 바깥에 따옴표를 덧씌워도 원문과 같으면 받아들이고 중복 따옴표 없이 낸다
+  assert.equal(feedbackText(out('"배움은 삶이다"'), essay),
+    '주장이 분명해요.\n\n잘한 점\n- "배움은 삶이다": 인용을 잘 살렸어요.\n\n고칠 점\n- 교사의 역할을 뜻하는 말을 더 생각해 보세요.');
   assert.throws(() => feedbackText(out('배움은 놀이다'), essay), (e: unknown) => e instanceof EngineError && e.kind === 'invalid-output');
+  assert.throws(() => feedbackText({ summary: '   ', strengths: [], improvements: [] }, essay), (e: unknown) => e instanceof EngineError && e.kind === 'invalid-output');
   assert.throws(() => feedbackText({ summary: 1 }, essay), (e: unknown) => e instanceof EngineError && e.kind === 'invalid-output');
   assert.equal(feedbackText({ summary: '쓴 글이 없어요.', strengths: [], improvements: [] }, ''), '쓴 글이 없어요.');
 });
 
-test('essayFeedback: 없는 인용이면 한 번 다시 묻고, 두 번째도 틀리면 멈춘다', async () => {
+test('essayFeedback: 없는 인용이면 실패 까닭을 덧붙여 한 번 다시 묻고, 두 번째도 틀리면 멈춘다', async () => {
   const p = fixed([out('지어낸 문장'), out('교사는 도움을 준다.')]);
   const r = await essayFeedback(p, key, rules, t, 9, signal, 'low', () => new Date('2026-12-06T00:00:00Z'));
   assert.equal(p.calls.length, 2);
+  assert.equal(JSON.parse(p.calls[0]!.user).retryNote, undefined);
+  assert.match(JSON.parse(p.calls[1]!.user).retryNote, /지어낸 문장/);
   assert.deepEqual({ ...r.피드백, 글: r.피드백.글.split('\n')[0] }, { 글: '주장이 분명해요.', 규칙: 'feedback-v1', 일시: '2026-12-06T00:00:00.000Z' });
   await assert.rejects(essayFeedback(fixed([out('x'), out('y')]), key, rules, t, 9, signal), (e: unknown) => e instanceof EngineError && e.kind === 'invalid-output');
 });
 
-test('parseTranscript: 피드백은 모양이 틀린 항목만 버리고 나머지는 그대로 읽는다', () => {
-  const raw = { ...t, 피드백: { '9': { 글: '좋아요', 규칙: 'feedback-v1', 일시: 'x', 확인: true }, '8': { 글: 3 } } };
+test('parseTranscript: 피드백은 모양이 틀리거나 글이 빈 항목만 버리고 나머지는 그대로 읽는다', () => {
+  const raw = { ...t, 피드백: { '9': { 글: '좋아요', 규칙: 'feedback-v1', 일시: 'x', 확인: true }, '8': { 글: 3 }, '7': { 글: '   ', 규칙: 'feedback-v1', 일시: 'x' } } };
   assert.deepEqual(parseTranscript(JSON.stringify(raw), 'p04.json').피드백, { '9': { 글: '좋아요', 규칙: 'feedback-v1', 일시: 'x', 확인: true } });
   assert.equal(parseTranscript(JSON.stringify({ ...t, 피드백: [] }), 'p04.json').피드백, undefined);
 });

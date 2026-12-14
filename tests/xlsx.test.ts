@@ -86,11 +86,11 @@ test('essay_answer_verbatim: 답안 시트에 정성 답 원문', async () => {
   assert.equal(row['E1'], '샘플 답 원문');
 });
 
-test('AI 피드백 시트: 피드백이 있는 장·문항마다 한 행, 없으면 시트를 만들지 않는다', async () => {
+test('AI 피드백 시트: 피드백이 있는 장·문항마다 한 행, 글이 비었거나 없으면 시트를 만들지 않는다', async () => {
   const { rows, unmatched } = buildRows(key, ROSTER, ts);
   const out = path.join(tmp(), 'f.xlsx');
   const 글 = '좋아요.\n\n고칠 점\n- 근거를 더해 보세요.';
-  const 피드백 = new Map([[ts[1]!.page, { '9': { 글, 규칙: 'feedback-v1', 일시: 'x', 확인: true } }]]);
+  const 피드백 = new Map([[ts[1]!.page, { '9': { 글, 규칙: 'feedback-v1', 일시: 'x', 확인: true }, '8': { 글: '  ', 규칙: 'feedback-v1', 일시: 'x' } }]]);
   await writeResultXlsx(key, rows, unmatched, out, { ...info, 피드백 });
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(out);

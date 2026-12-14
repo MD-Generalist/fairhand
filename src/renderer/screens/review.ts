@@ -79,7 +79,13 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   let dirty = false;
   let zoom = 1;
   let essayOpen = true; // 논술형 글 전체 칸을 접었는지(장을 넘겨도 같은 상태로)
-  let feedbackBusy = false; // AI 피드백을 만드는 동안 다른 단추를 막는다(메인도 동시 실행을 거절한다)
+  let feedbackBusy = false; // AI 피드백을 만드는 동안 장 이동·저장·다른 실행을 잠근다
+  let feedbackQ: number | null = null;
+  let feedbackStarted = 0;
+  let feedbackCancelled = false;
+  let feedbackTimer: ReturnType<typeof setInterval> | undefined;
+  let feedbackRenders: (() => void)[] = [];
+  let feedbackTick: (() => void) | null = null;
   const CASE_PREF = 'geulnun.review.recordCases';
   let recordCases = (() => { try { return localStorage.getItem(CASE_PREF) !== '0'; } catch { return true; } })();
   const remember = (on: boolean) => { try { localStorage.setItem(CASE_PREF, on ? '1' : '0'); } catch { /* 저장 못 해도 기본값(켬)으로 */ } };
@@ -119,7 +125,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     item.root.classList.toggle('hidden', !has || mode !== 'item');
   }
   async function setMode(m: Mode): Promise<void> {
-    if (m === mode || redoing) return; // 다시 전사하는 동안에는 답안지별에 머문다(끝나면 그 장을 다시 그린다)
+    if (m === mode || redoing || feedbackBusy) return; // 다시 전사·AI 피드백 생성 중에는 답안지별에 머문다
     if (mode === 'sheet' && !(await leaveOk())) return; // 답안지별에서 고치던 것은 저장하거나 버린 뒤에 바꾼다
     mode = m;
     try { sessionStorage.setItem(MODE_PREF, m); } catch { /* 이번 화면에서만 유지 */ }
@@ -267,7 +273,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   ctx.setLeaveGuard(leaveOk);
 
   function go(page: number): void {
-    if (T?.page === page || redoing) return;
+    if (T?.page === page || redoing || feedbackBusy) return;
     void leaveOk().then(ok => { if (ok) openPage(page); });
   }
 
@@ -347,8 +353,14 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     syncRedo();
   }
 
+  function lockForFeedback(on: boolean): void {
+    list.inert = headerBox.inert = on;
+    for (const b of modeButtons.values()) b.disabled = on;
+    grid.classList.toggle('redoing', on);
+  }
+
   async function redoPage(): Promise<void> {
-    if (!T || !data || redoing || saving || data.key.확인?.완료 !== true) return;
+    if (!T || !data || redoing || saving || feedbackBusy || data.key.확인?.완료 !== true) return;
     if (!(await leaveOk())) return; // 고치던 것은 덮어쓰기 전에 저장하거나 버린다
     if (!T || !data || redoing) return;
     const page = T.page, 폴더 = data.폴더;
@@ -385,7 +397,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
 
   /** '저장하고 다음'(Ctrl+Enter): 이 장을 확인 완료로 저장하고 목록의 다음 장을 연다. 저장이 안 되면 머물고, 마지막 장이면 머물며 알린다 */
   async function saveAndNext(): Promise<void> {
-    if (!T || !data || saving || redoing) return;
+    if (!T || !data || saving || redoing || feedbackBusy) return;
     const page = T.page, 폴더 = data.폴더;
     // 다음 장은 누른 때의 목록 순서로 정한다. 저장하면 목록이 다시 정렬되거나(문제 먼저) 이 장이 빠진다(미확인만)
     const next = neighbor(1);
@@ -405,7 +417,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   let saving = false; // Ctrl+S 연타·버튼 연타로 저장과 엑셀 생성이 두 벌 도는 것을 막는다. 사례 되돌리기도 같은 표시로 겹치지 않게
   /** 전사가 저장되고 사례 기록도 탈 없이 끝나면 true. '저장하고 다음'은 그때만 다음 장으로 간다. 사례 확인 창에서 취소하면 저장하지 않는다 */
   async function save(): Promise<boolean> {
-    if (!T || !data || saving || redoing) return false;
+    if (!T || !data || saving || redoing || feedbackBusy) return false;
     saving = true;
     const tr = T, 폴더 = data.폴더;
     const cases = caseCandidates(data.key, data.transcripts.find(x => x.page === tr.page), tr);
@@ -498,6 +510,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
 
   function renderEditor(): void {
     clipWatch.disconnect(); clear(editor);
+    feedbackRenders = [];
     if (!T || !data) { editor.append(el('div', { class: 'muted' }, t('review.noTranscriptEditor'))); return; }
     const tr = T, key = data.key;
     const numIn = (k: '학년' | '반' | '번호') => { const i = el('input', { type: 'number', min: '1', 'aria-label': t(k === '학년' ? 'review.grade' : k === '반' ? 'review.class' : 'review.number'), value: tr[k] === null ? '' : String(tr[k]), oninput: () => { tr[k] = numOrNull(i.value); touch(); } }); return i; };
@@ -546,26 +559,54 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     }
     /**
      * 학생에게 줄 AI 피드백. 만든 글은 이 장의 고친 내용으로 두고, 선생님이 읽고 고친 뒤 장을 저장할 때 함께 저장된다.
-     * 다시 만들면 고친 글이 사라지므로 묻는다
+     * 다시 만들면 고친 글이 사라지므로 묻는다. 편집기 전체 대신 이 칸만 다시 그려 초점·스크롤이 튀지 않게 하고, 만드는 중에는 중단할 수 있다
      */
     function feedbackBox(q: number, text: string): HTMLElement {
-      const f = tr.피드백?.[String(q)];
-      const make = async () => {
-        if (f && !confirm(t('review.feedback.redoConfirm'))) return;
-        feedbackBusy = true; renderEditor();
-        try {
-          const made = await api.feedbackPage(data!.폴더, tr, q);
-          if (T === tr) { tr.피드백 = { ...tr.피드백, [String(q)]: made }; touch(); } // 기다리는 사이 다른 장으로 넘겼으면 버린다
-        } catch (e) { showError((e as Error).message); }
-        finally { feedbackBusy = false; if (T === tr) renderEditor(); }
+      const wrap = el('div', { class: 'essay-feedback' });
+      const paint = () => {
+        clear(wrap);
+        const f = tr.피드백?.[String(q)];
+        const mine = feedbackBusy && feedbackQ === q;
+        const make = async () => {
+          if (feedbackBusy) return;
+          if (f && !confirm(t('review.feedback.redoConfirm'))) return;
+          feedbackBusy = true; feedbackQ = q; feedbackStarted = Date.now(); feedbackCancelled = false;
+          lockForFeedback(true);
+          for (const fn of feedbackRenders) fn();
+          feedbackTimer = setInterval(() => { feedbackTick?.(); }, 1000);
+          try {
+            const made = await api.feedbackPage(data!.폴더, tr, q);
+            if (T === tr) { tr.피드백 = { ...tr.피드백, [String(q)]: made }; touch(); }
+          } catch (e) {
+            const msg = (e as Error).message;
+            if (feedbackCancelled || msg === '중단했습니다.') showInfo(t('review.feedback.stopped'));
+            else showError(msg);
+          } finally {
+            clearInterval(feedbackTimer); feedbackTimer = undefined; feedbackTick = null;
+            feedbackBusy = false; feedbackQ = null; feedbackCancelled = false;
+            lockForFeedback(false);
+            if (T === tr) for (const fn of feedbackRenders) fn();
+          }
+        };
+        const stopBtn = mine ? el('button', { class: 'small danger', onclick: () => { feedbackCancelled = true; void api.cancelRun().catch(() => undefined); } }, t('review.feedback.stop')) : null;
+        const label = () => (mine ? t('review.feedback.makingSec', { sec: Math.round((Date.now() - feedbackStarted) / 1000) })
+          : t(f ? 'review.feedback.redo' : 'review.feedback.make'));
+        const button = el('button', { class: 'small', disabled: feedbackBusy || !text.trim(), title: t('review.feedback.privacy'), onclick: () => void make() }, label());
+        if (mine) feedbackTick = () => { button.textContent = label(); };
+        if (!f) {
+          wrap.classList.add('row');
+          put(wrap, button, stopBtn, el('span', { class: 'muted' }, t('review.feedback.help')));
+          return;
+        }
+        wrap.classList.remove('row');
+        const ok = el('input', { type: 'checkbox', checked: f.확인 === true, disabled: feedbackBusy, onchange: () => { f.확인 = ok.checked || undefined; touch(); } });
+        put(wrap,
+          el('div', { class: 'row' }, el('strong', {}, t('review.feedback.title', { n: q })), el('label', {}, ok, t('review.feedback.checked')), button, stopBtn),
+          growArea(f.글, v => { f.글 = v; touch(); }, { rows: 6, label: t('review.feedback.title', { n: q }) }));
       };
-      const button = el('button', { class: 'small', disabled: feedbackBusy || !text.trim(), title: t('review.feedback.privacy'), onclick: () => void make() },
-        t(feedbackBusy ? 'review.feedback.making' : f ? 'review.feedback.redo' : 'review.feedback.make'));
-      if (!f) return el('div', { class: 'essay-feedback row' }, button, el('span', { class: 'muted' }, t('review.feedback.help')));
-      const ok = el('input', { type: 'checkbox', checked: f.확인 === true, onchange: () => { f.확인 = ok.checked || undefined; touch(); } });
-      return el('div', { class: 'essay-feedback' },
-        el('div', { class: 'row' }, el('strong', {}, t('review.feedback.title', { n: q })), el('label', {}, ok, t('review.feedback.checked')), button),
-        growArea(f.글, v => { f.글 = v; touch(); }, { rows: 6, label: t('review.feedback.title', { n: q }) }));
+      feedbackRenders.push(paint);
+      paint();
+      return wrap;
     }
     // 글 전체 줄은 그 문항의 마지막 단위 바로 아래에 둔다(단위 행과 함께 보게). 문항 번호가 없는 논술형 단위는 글 전체를 받지 않는다
     const essayQs = new Set(essayQuestions(key));
@@ -596,7 +637,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
 
   document.addEventListener('keydown', e => {
     // 문항별 검토에서는 숨은 답안지별 장을 저장하거나 넘기지 않는다. 사례 확인 창이 떠 있는 동안에도 장을 넘기지 않는다
-    if (root.classList.contains('hidden') || !T || mode !== 'sheet' || redoing || document.querySelector('dialog[open]')) return;
+    if (root.classList.contains('hidden') || !T || mode !== 'sheet' || redoing || feedbackBusy || document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || (MAC && e.metaKey)) && e.key.toLowerCase() === 's') { e.preventDefault(); void save(); } // 맥은 ⌘S
     // 한글 조합 중의 Enter는 글자 확정이다. 그때 넘기면 마지막 글자가 빠진 채 저장된다
     else if ((e.ctrlKey || (MAC && e.metaKey)) && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void saveAndNext(); } // 맥은 ⌘Enter

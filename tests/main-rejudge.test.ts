@@ -131,7 +131,7 @@ test('judgeWithModel: 가짜 제공자 판정으로 바꾸고, 실행 중에는 
     release();
     const r = await running;
     assert.deepEqual(r.바뀐장.map(c => c.page), [1]); // p02는 1-1뿐이고 '가나'는 정답과 글자가 같아 모델 X를 무시한다
-    assert.deepEqual(seen, [1, 2]);
+    assert.deepEqual([...seen].sort((a, b) => a - b), [1, 2]); // 동시장수만큼 동시에 돌아 끝나는 차례는 달라질 수 있다
     assert.equal(await verdict(set, 1, '3-1'), 'O'); // '열심히'는 글자로 못 정하니 모델 판정대로
     assert.equal(await verdict(set, 2, '1-1'), 'O');
     assert.ok((await loadSet(set)).transcripts.find(t => t.page === 1)!.비고.includes('모델 재판정: 3-1 X→O'));

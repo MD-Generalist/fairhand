@@ -216,3 +216,95 @@ test('saveKey는 이름 가림을 바꾸지 못한다(문항 설정 저장으로
     await assert.rejects(bridge.setNameMask(set, { ...rect, x: 0.9 }), /이름가림/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('feedbackPage·feedbackAll: 다문항 병합·기존 피드백 보존·동시 처리·비논술형 거절', async () => {
+  const { dir, set, bridge } = await setup();
+  try {
+    const keyPath = path.join(set, '정답표.json');
+    const baseKey = JSON.parse(await (await import('node:fs/promises')).readFile(keyPath, 'utf-8'));
+    const essayKey = { ...baseKey, 확인: { 완료: true }, 정량: [
+      { id: '1-1', 문항: 1, 설명: '빈칸', 정답: '가나' },
+      { id: '8-1', 문항: 8, 설명: '인용', 정답: '배움', 유형: '논술형', 종류: '용어' },
+      { id: '9-1', 문항: 9, 설명: '용어', 정답: '비계', 유형: '논술형', 종류: '용어' },
+    ] };
+    await writeFile(keyPath, JSON.stringify(essayKey), 'utf-8');
+    await mkdir(path.join(set, 'transcripts'), { recursive: true });
+    const mkTr = (page: number, keep9?: string) => ({
+      page, 학년: 3, 반: 1, 번호: page, 이름: `학생${page}`, 식별확신: '확실',
+      정량: { '1-1': { 답: '가나', 판정: 'O' }, '8-1': { 답: '배움', 판정: 'O' }, '9-1': { 답: '비계', 판정: 'O' } },
+      정성: { E1: { 응답: false, 답: '' } }, 비고: [],
+      논술글: { '8': '배움은 중요하다.', '9': '비계가 필요하다.' },
+      ...(keep9 ? { 피드백: { '9': { 글: keep9, 규칙: 'feedback-v1', 일시: '2026-12-01T00:00:00Z', 확인: true } } } : {}),
+    });
+    for (const [p, keep9] of [[1, '선생님이 고친 글'], [2, undefined], [3, undefined]] as const)
+      await writeFile(path.join(set, 'transcripts', `p0${p}.json`), JSON.stringify(mkTr(p, keep9)));
+
+    const settings = new SettingsStore(path.join(dir, 'settings.json'));
+    await settings.save({ 동시장수: 3 });
+    let active = 0, peak = 0;
+    const provider: TranscribeProvider = {
+      ...fakeProvider(),
+      async complete(req: StructuredRequest): Promise<RawResult> {
+        active++; peak = Math.max(peak, active);
+        await new Promise(r => setTimeout(r, 25));
+        active--;
+        const body = JSON.parse(req.user);
+        return { output: { summary: `${body.question}번 잘 썼어요.`, strengths: [], improvements: [] }, model: 'fake', inputTokens: 10, outputTokens: 5 };
+      },
+    };
+    (bridge as any).provider = async () => provider;
+
+    // 비논술형 문항은 거절
+    await assert.rejects(bridge.feedbackPage(set, mkTr(1), 1), /논술형 문항이 아닙니다/);
+    // 한 장 피드백은 저장하지 않고 돌려준다
+    const one = await bridge.feedbackPage(set, mkTr(1), 8);
+    assert.equal(one.글, '8번 잘 썼어요.');
+    assert.equal(JSON.parse(await (await import('node:fs/promises')).readFile(path.join(set, 'transcripts', 'p01.json'), 'utf-8')).피드백['8'], undefined);
+
+    // 일괄 실행: p01은 9번 기존 피드백 유지 + 8번만 추가, p02·p03은 8·9번 모두 병합 저장, 장 단위 동시 실행
+    const events: { page: number; done: number; total: number }[] = [];
+    const r = await bridge.feedbackAll(set, e => events.push({ page: e.page, done: e.done, total: e.total }));
+    assert.equal(r.만든, 5);
+    assert.equal(r.failed.length, 0);
+    assert.ok(peak >= 2, `동시장수 3이면 여러 장이 동시에 돌아야 한다 (peak=${peak})`);
+    assert.equal(events.at(-1)?.total, 5);
+    const p1 = JSON.parse(await (await import('node:fs/promises')).readFile(path.join(set, 'transcripts', 'p01.json'), 'utf-8'));
+    const p2 = JSON.parse(await (await import('node:fs/promises')).readFile(path.join(set, 'transcripts', 'p02.json'), 'utf-8'));
+    assert.equal(p1.피드백['9'].글, '선생님이 고친 글');
+    assert.equal(p1.피드백['8'].글, '8번 잘 썼어요.');
+    assert.equal(p2.피드백['8'].글, '8번 잘 썼어요.');
+    assert.equal(p2.피드백['9'].글, '9번 잘 썼어요.');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('judgeWithModel: 설정의 동시 장 수만큼 한꺼번에 AI 채점한다', async () => {
+  const { dir, set, bridge } = await setup();
+  try {
+    const keyPath = path.join(set, '정답표.json');
+    const key = JSON.parse(await (await import('node:fs/promises')).readFile(keyPath, 'utf-8'));
+    await writeFile(keyPath, JSON.stringify({ ...key, 확인: { 완료: true } }), 'utf-8');
+    await mkdir(path.join(set, 'transcripts'), { recursive: true });
+    for (const p of [1, 2, 3]) {
+      await writeFile(path.join(set, 'transcripts', `p0${p}.json`), JSON.stringify({
+        page: p, 학년: 3, 반: 1, 번호: p, 이름: null, 식별확신: '확실',
+        정량: { '1-1': { 답: '어쩌고', 판정: '미채점' }, '3-1': { 답: '', 판정: '빈칸' } },
+        정성: { E1: { 응답: false, 답: '' } }, 비고: [],
+      }));
+    }
+    await new SettingsStore(path.join(dir, 'settings.json')).save({ 동시장수: 3 });
+    let active = 0, peak = 0;
+    (bridge as any).provider = async () => ({
+      ...fakeProvider(),
+      async complete(): Promise<RawResult> {
+        active++; peak = Math.max(peak, active);
+        await new Promise(r => setTimeout(r, 25));
+        active--;
+        return { output: { quant: [{ id: '1-1', answer: '어쩌고', verdict: 'O' }, { id: '3-1', answer: '', verdict: '빈칸' }], notes: [] }, model: 'fake' };
+      },
+    });
+    const r = await bridge.judgeWithModel(set, undefined, () => undefined, { 미채점: true });
+    assert.equal(r.failed.length, 0);
+    assert.deepEqual(r.바뀐장.map(x => x.page), [1, 2, 3]);
+    assert.ok(peak >= 2, `동시장수 3이면 여러 장이 동시에 돌아야 한다 (peak=${peak})`);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -8,7 +8,7 @@ import { identityMask } from '../src/core/key.js';
 import { DataError, type AnswerKey, type MaskRect, type Transcript } from '../src/core/types.js';
 import { regionImageToSend } from '../src/engine/privacy.js';
 import { EngineError, type RawResult, type StructuredRequest, type TranscribeProvider } from '../src/engine/provider.js';
-import { findRegions, fromRegionOutput, regionRequest, toRect } from '../src/engine/regions.js';
+import { combineRegions, findRegions, fromRegionOutput, needsMoreRegionSamples, pickRegionSamplePages, regionRequest, toRect } from '../src/engine/regions.js';
 import { loadRules } from '../src/engine/rules.js';
 import { EngineBridge } from '../src/main/engine-bridge.js';
 import { SecretStore } from '../src/main/secrets.js';
@@ -101,5 +101,96 @@ test('findAnswerRegions: 확인 완료·전사·그림이 있어야 하고, 가�
     assert.equal(sent, '그림#가림'); // 원본이 아니라 가린 그림
     assert.deepEqual(painted, [identityMask(k)]);
     assert.equal(await readFile(keyPath, 'utf-8'), before);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('combineRegions: 중앙값으로 이상치를 막고, 절반 미만이면 버리며, 흩어짐만큼 상자를 넓힌다', () => {
+  const r1 = { '1-1': { x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, '1-2': { x: 0.5, y: 0.2, w: 0.2, h: 0.05 } };
+  const r2 = { '1-1': { x: 0.11, y: 0.21, w: 0.3, h: 0.05 }, '1-2': null };
+  const r3 = { '1-1': { x: 0.8, y: 0.8, w: 0.1, h: 0.05 }, '1-2': null }; // 크게 틀린 한 장
+  const c = combineRegions([r1, r2, r3], ['1-1', '1-2']);
+  // 1-1: x0 중앙값 0.11, MAD 0.01 → x0=0.10. x1(0.4, 0.41, 0.9) 중앙값 0.41, MAD 0.01 → x1=0.42 (이상치 0.9에 끌리지 않음)
+  assert.deepEqual(c['1-1'], { 영역: { x: 0.1, y: 0.2, w: 0.32, h: 0.07 }, 일치: 3, 전체: 3, 흩어짐: 0.01 });
+  // 1-2: 3장 중 1장(절반 미만)이라 제안하지 않는다
+  assert.deepEqual(c['1-2'], { 영역: null, 일치: 1, 전체: 3, 흩어짐: 0 });
+  assert.equal(needsMoreRegionSamples(c, ['1-1']), false); // 흩어짐 0.01 <= 0.015
+  assert.equal(needsMoreRegionSamples(c, ['1-2']), true);  // 절반 미만이라 추가 표본 필요
+  // 흩어짐이 큰 경우: 변당 0.03 상한까지만 넓힌다
+  const wide = combineRegions([
+    { '1-1': { x: 0.1, y: 0.2, w: 0.2, h: 0.05 } },
+    { '1-1': { x: 0.2, y: 0.2, w: 0.2, h: 0.05 } },
+    { '1-1': { x: 0.3, y: 0.2, w: 0.2, h: 0.05 } },
+  ], ['1-1']);
+  assert.equal(wide['1-1']!.흩어짐, 0.1);
+  assert.deepEqual(wide['1-1']!.영역, { x: 0.17, y: 0.2, w: 0.26, h: 0.05 });
+  assert.equal(needsMoreRegionSamples(wide, ['1-1']), true);
+});
+
+test('pickRegionSamplePages: 답이 많이 쓰인 장을 우선하고 앞·뒤로 고르게 뽑는다', () => {
+  const mk = (page: number, a1: string, a2: string, e1: boolean): Transcript => ({
+    ...transcript, page,
+    정량: { '1-1': { 답: a1, 판정: a1 ? 'O' : '빈칸' }, '1-2': { 답: a2, 판정: a2 ? 'O' : '빈칸' } },
+    정성: { E1: { 응답: e1, 답: e1 ? '씀' : '' } },
+  });
+  const ts = [
+    mk(1, '', '', false), // 빈 장
+    mk(2, 'a', 'b', true),
+    mk(3, 'a', 'b', true),
+    mk(4, 'a', 'b', true),
+    mk(5, '', '', false),
+    mk(6, 'a', 'b', true),
+    mk(7, 'a', 'b', true),
+  ];
+  assert.deepEqual(pickRegionSamplePages(key, ts, ['1-1', '1-2', 'E1'], 3), [2, 4, 7]);
+  assert.deepEqual(pickRegionSamplePages(key, ts, ['1-1', '1-2', 'E1'], 2, new Set([2, 4, 7])), [3, 6]);
+});
+
+test('findAnswerRegionsMulti: 3장으로 시작해 안정적이면 멈추고, 흩어짐이 크면 최대 8장까지 늘린다', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geulnun-multi-'));
+  try {
+    const set = path.join(dir, '세트A');
+    await cp(FX, set, { recursive: true });
+    const keyPath = path.join(set, '정답표.json');
+    const k = JSON.parse(await readFile(keyPath, 'utf-8'));
+    await writeFile(keyPath, JSON.stringify({ ...k, 확인: { 완료: true } }), 'utf-8');
+    await mkdir(path.join(set, 'pages'), { recursive: true });
+    const baseTr = JSON.parse(await readFile(path.join(set, 'transcripts', 'p01.json'), 'utf-8'));
+    for (let p = 1; p <= 10; p++) {
+      await writeFile(path.join(set, 'pages', `p${String(p).padStart(2, '0')}.jpg`), `IMG${p}`);
+      await writeFile(path.join(set, 'transcripts', `p${String(p).padStart(2, '0')}.json`), JSON.stringify({ ...baseTr, page: p }));
+    }
+    const settings = new SettingsStore(path.join(dir, 'settings.json'));
+    await settings.save({ 동시장수: 2 });
+    const masked: number[] = [];
+    const bridge = new EngineBridge({ settings, secrets: new SecretStore(path.join(dir, 'secrets.json'), storage), version: 't', env: {},
+      maskJpeg: (j) => { masked.push(j.length); return Buffer.concat([j, Buffer.from('#M')]); } });
+
+    // 1) 안정적인 경우: 3장만 조회하고 끝낸다
+    let calls = 0;
+    (bridge as any).provider = async () => ({ id: 'api', async complete(req: StructuredRequest): Promise<RawResult> {
+      calls++;
+      assert.ok(Buffer.from(req.imageJpegBase64!, 'base64').toString().endsWith('#M'));
+      return { output: { boxes: [{ id: '1-1', ...box(100, 200, 300, 250) }] }, model: 'fake' };
+    } });
+    const stable = await bridge.findAnswerRegionsMulti(set, ['1-1']);
+    assert.equal(calls, 3);
+    assert.equal(stable.장수, 3);
+    assert.deepEqual(stable.상세['1-1'], { 일치: 3, 전체: 3 });
+    assert.deepEqual(stable.영역['1-1'], { x: 0.1, y: 0.2, w: 0.2, h: 0.05 });
+
+    // 2) 흩어짐이 큰 경우: 8장까지 늘린다
+    calls = 0;
+    const progressTotals: number[] = [];
+    (bridge as any).provider = async () => ({ id: 'api', async complete(): Promise<RawResult> {
+      const i = ++calls;
+      const shift = i <= 3 ? (i - 1) * 40 : 40; // 처음 3장은 0·40·80으로 흩어짐 0.04 > 0.015
+      return { output: { boxes: [{ id: '1-1', ...box(100 + shift, 200, 300 + shift, 250) }] }, model: 'fake' };
+    } });
+    const expanded = await bridge.findAnswerRegionsMulti(set, ['1-1'], e => progressTotals.push(e.total));
+    assert.equal(calls, 8);
+    assert.equal(expanded.장수, 8);
+    assert.deepEqual(expanded.상세['1-1'], { 일치: 8, 전체: 8 });
+    assert.ok(progressTotals.includes(3) && progressTotals.includes(8));
+    assert.equal(masked.length, 11);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

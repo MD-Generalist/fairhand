@@ -66,3 +66,89 @@ export async function findRegions(provider: StructuredProvider, input: RegionFin
   const raw = await withRetry(() => provider.complete(regionRequest(input, r), signal), signal);
   return fromRegionOutput(raw.output, input.단위);
 }
+
+/** 여러 장 답 칸 종합: 처음 3장으로 시작해 흩어짐이 큰 단위가 있을 때만 최대 8장까지 늘린다 */
+export const REGION_SAMPLE_MIN = 3;
+export const REGION_SAMPLE_MAX = 8;
+/** 변 좌표의 중앙절대편차(MAD)가 쪽 크기의 1.5%를 넘으면 스캔 밀림·흔들림이 크다고 보고 표본을 늘린다 */
+export const REGION_SPREAD_THRESHOLD = 0.015;
+/** 스캔 밀림을 감싸려고 넓히는 상한(변마다 쪽 크기의 3%). 흩어짐이 크다고 칸이 쪽 전체로 퍼지지 않게 한다 */
+const REGION_EXPAND_MAX = 0.03;
+
+const round4 = (v: number): number => Math.round(v * 10000) / 10000;
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+}
+
+function mad(xs: number[], center: number): number {
+  return xs.length <= 1 ? 0 : median(xs.map(v => Math.abs(v - center)));
+}
+
+/** 단위 하나의 여러 장 종합 결과. 일치: 상자를 찾은 장 수, 전체: 조사한 장 수, 흩어짐: 네 변의 최대 MAD */
+export interface CombinedRegion { 영역: MaskRect | null; 일치: number; 전체: number; 흩어짐: number }
+
+/**
+ * 여러 장에서 찾은 답 칸을 단위마다 종합한다.
+ * - 절반 미만에서 찾은 단위는 믿기 어려워 제안하지 않는다(null).
+ * - 네 변(x0, y0, x1, y1)의 중앙값을 써 한두 장이 크게 틀려도 상자가 끌려가지 않는다.
+ * - 장마다 스캔이 조금씩 밀리는 만큼(MAD, 변당 최대 3%) 바깥으로 넓혀 대부분의 장 답이 칸 안에 들게 한다
+ */
+export function combineRegions(results: FoundRegions[], ids: string[]): Record<string, CombinedRegion> {
+  const 전체 = results.length;
+  const out: Record<string, CombinedRegion> = {};
+  for (const id of ids) {
+    const rects = results.flatMap(r => (r[id] ? [r[id]!] : []));
+    const 일치 = rects.length;
+    if (!전체 || !일치 || 일치 * 2 < 전체) { out[id] = { 영역: null, 일치, 전체, 흩어짐: 0 }; continue; }
+    const xs0 = rects.map(r => r.x), ys0 = rects.map(r => r.y);
+    const xs1 = rects.map(r => r.x + r.w), ys1 = rects.map(r => r.y + r.h);
+    const mx0 = median(xs0), my0 = median(ys0), mx1 = median(xs1), my1 = median(ys1);
+    const dx0 = mad(xs0, mx0), dy0 = mad(ys0, my0), dx1 = mad(xs1, mx1), dy1 = mad(ys1, my1);
+    const 흩어짐 = round4(Math.max(dx0, dy0, dx1, dy1));
+    const x0 = clamp01(mx0 - Math.min(dx0, REGION_EXPAND_MAX));
+    const y0 = clamp01(my0 - Math.min(dy0, REGION_EXPAND_MAX));
+    const x1 = clamp01(mx1 + Math.min(dx1, REGION_EXPAND_MAX));
+    const y1 = clamp01(my1 + Math.min(dy1, REGION_EXPAND_MAX));
+    out[id] = { 영역: { x: round4(x0), y: round4(y0), w: round4(x1 - x0), h: round4(y1 - y0) }, 일치, 전체, 흩어짐 };
+  }
+  return out;
+}
+
+/** 한 단위라도 찾긴 했으나 절반 미만이었거나 흩어짐이 기준을 넘으면 표본을 더 뽑아 확인한다 */
+export function needsMoreRegionSamples(combined: Record<string, CombinedRegion>, ids: string[]): boolean {
+  return ids.some(id => {
+    const c = combined[id];
+    return !!c && c.일치 > 0 && (c.영역 === null || c.흩어짐 > REGION_SPREAD_THRESHOLD);
+  });
+}
+
+/**
+ * 답 칸을 찾을 표본 장 고르기: 빈칸이 적은(답이 많이 쓰인) 장을 우선하되 장 번호 앞·뒤에 고르게 퍼지게 뽑는다.
+ * exclude: 이미 조사한 장(추가 표본을 뽑을 때 뺀다)
+ */
+export function pickRegionSamplePages(key: Pick<AnswerKey, '정량' | '정성'>, transcripts: Transcript[], ids: string[], count: number, exclude: ReadonlySet<number> = new Set()): number[] {
+  if (count <= 0) return [];
+  const qtyIds = new Set(key.정량.map(u => u.id));
+  const qualIds = new Set(key.정성.map(u => u.id));
+  const eligible = transcripts.filter(t => !exclude.has(t.page)).sort((a, b) => a.page - b.page);
+  if (eligible.length <= count) return eligible.map(t => t.page);
+  const scored = eligible.map(t => {
+    let fill = 0;
+    for (const id of ids) {
+      if (qtyIds.has(id)) { const a = t.정량[id]; if (a && a.판정 !== '빈칸' && a.답.trim()) fill++; }
+      else if (qualIds.has(id)) { const a = t.정성[id]; if (a && a.응답 && a.답.trim()) fill++; }
+    }
+    return { page: t.page, fill };
+  });
+  const maxFill = Math.max(...scored.map(s => s.fill));
+  const rich = scored.filter(s => s.fill >= Math.floor(maxFill * 0.75));
+  const pool = rich.length >= count
+    ? rich
+    : [...scored].sort((a, b) => b.fill - a.fill || a.page - b.page).slice(0, count).sort((a, b) => a.page - b.page);
+  if (count === 1) return [pool[0]!.page];
+  return Array.from({ length: count }, (_, i) => pool[Math.round(i * (pool.length - 1) / (count - 1))]!.page);
+}

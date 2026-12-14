@@ -127,6 +127,10 @@ export function registerIpc(d: IpcDeps): void {
     if (!Array.isArray(단위) || !단위.every(x => typeof x === 'string')) throw new DataError('답 칸을 찾을 단위 목록이 잘못되었습니다');
     return d.bridge.findAnswerRegions(await setDir(폴더), page, 단위);
   });
+  h(CHANNELS.findAnswerRegionsMulti, async (폴더: string, 단위: unknown) => {
+    if (!Array.isArray(단위) || !단위.every(x => typeof x === 'string')) throw new DataError('답 칸을 찾을 단위 목록이 잘못되었습니다');
+    return d.bridge.findAnswerRegionsMulti(await setDir(폴더), 단위, e => d.window()?.webContents.send(CHANNELS.progress, e));
+  });
   h(CHANNELS.matchRoster, async (폴더: string) => d.bridge.matchRosterAll(await setDir(폴더)));
   h(CHANNELS.importKey, async () => { const r = await dialog.showOpenDialog(d.window()!, { properties: ['openFile'], filters: [{ name: '정답표', extensions: ['json'] }] }); if (r.canceled || !r.filePaths[0]) return null; return parseKey(await readFile(r.filePaths[0], 'utf-8'), path.basename(r.filePaths[0])); });
   h(CHANNELS.exportKey, async (폴더: string) => { const dir = await setDir(폴더); const { key } = await loadSet(dir); const r = await dialog.showSaveDialog(d.window()!, { defaultPath: keyExportName(key), filters: [{ name: '정답표', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; await writeFile(r.filePath, JSON.stringify(key, null, 1), 'utf-8'); return r.filePath; });
