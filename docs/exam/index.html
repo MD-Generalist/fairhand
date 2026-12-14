@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>글눈 온라인 응시</title>
+<style>
+  :root { --bg: #f6f8fb; --card: #fff; --text: #18202c; --muted: #5b677a; --line: #d6deea; --accent: #2457c5; --accent-soft: #eaf1ff; --warn-bg: #fff6df; --warn-line: #e2be5a; --ok-bg: #e7f6ec; --ok-line: #65b583; --fs: 16px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; font-size: var(--fs); line-height: 1.6; color: var(--text); background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 1.15em; flex: 1 1 220px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 0.9em; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 14px 18px 40px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; }
+  .bar label { display: flex; align-items: center; gap: 6px; font-size: 0.92em; color: var(--muted); }
+  .bar input, .bar select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; color: var(--text); background: #fff; }
+  .bar input.num { width: 70px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; align-items: start; }
+  .grid.single { grid-template-columns: minmax(0, 1fr); max-width: 860px; margin: 0 auto; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .col { display: flex; flex-direction: column; gap: 12px; }
+  .card { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 1.05em; }
+  .stim-body { white-space: pre-wrap; word-break: keep-all; user-select: text; }
+  .stim-body mark.hl { background: #fff08a; padding: 0 2px; border-radius: 3px; cursor: pointer; }
+  .muted { color: var(--muted); font-size: 0.88em; }
+  .conds { margin: 6px 0 10px; padding-left: 20px; font-size: 0.93em; color: var(--muted); }
+  textarea, input.ans { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; color: var(--text); resize: vertical; }
+  .blank-row { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 6px; }
+  .meta-line { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; font-size: 0.85em; color: var(--muted); }
+  .band { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); margin-bottom: 12px; font-size: 0.92em; }
+  .band.warn { background: var(--warn-bg); border-color: var(--warn-line); }
+  .band.ok { background: var(--ok-bg); border-color: var(--ok-line); }
+  .memo { margin-bottom: 14px; }
+  .memo textarea { min-height: 90px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; margin-top: 16px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">글눈 온라인 응시</h1>
+  <div class="tools">
+    <span id="codeTag" class="muted"></span>
+    <button id="hlBtn" type="button" title="지문에서 글자를 드래그해 형광펜 표시">형광펜</button>
+    <button id="memoBtn" type="button">메모장</button>
+    <button id="fontMinus" type="button" aria-label="글자 작게">A-</button>
+    <button id="fontPlus" type="button" aria-label="글자 크게">A+</button>
+  </div>
+</header>
+<main class="wrap">
+  <div id="notice" class="band warn hidden" role="alert"></div>
+  <div id="blurWarn" class="band warn hidden"></div>
+  <section id="memoBox" class="card memo hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong>내 메모장 (제출되지 않음 · 자동 저장)</strong>
+      <button id="memoClose" type="button">닫기</button>
+    </div>
+    <textarea id="memoText" placeholder="문제를 풀며 떠오른 생각을 자유롭게 적어 두세요."></textarea>
+  </section>
+  <section id="studentBar" class="bar hidden">
+    <label>학년 <input id="inGrade" class="num" type="number" min="1" max="12"></label>
+    <label>반 <select id="inClass"></select></label>
+    <label>번호 <input id="inNum" class="num" type="number" min="1" max="60" placeholder="번호"></label>
+    <label>이름 <input id="inName" type="text" placeholder="이름"></label>
+    <span id="saveState" class="muted" style="margin-left:auto"></span>
+  </section>
+  <div id="examGrid" class="grid hidden">
+    <div id="stimCol" class="col"></div>
+    <div id="itemCol" class="col"></div>
+  </div>
+  <div id="doneBox" class="band ok hidden"></div>
+  <div id="submitBar" class="actions hidden">
+    <button id="downloadBtn" type="button">답안 파일(.json) 저장</button>
+    <button id="submitBtn" type="button" class="primary">답안 제출하기</button>
+  </div>
+</main>
+<iframe name="gf-target" id="gfFrame" class="hidden" title="제출 대상"></iframe>
+<form id="gfForm" target="gf-target" method="POST" class="hidden"></form>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let payload = null;
+  let hlOn = false;
+  let blurCount = 0;
+  let startedAt = Date.now();
+  let fontSize = 16;
+  const answers = {};
+  const essays = {};
+
+  function showNotice(msg, isOk = false) {
+    const el = $('notice');
+    el.textContent = msg;
+    el.className = 'band ' + (isOk ? 'ok' : 'warn');
+    el.classList.remove('hidden');
+  }
+
+  function b64urlToBytes(s) {
+    const pad = '='.repeat((4 - (s.length % 4)) % 4);
+    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function decodeHash(hash) {
+    const raw = (hash || '').replace(/^#/, '');
+    if (!raw.startsWith('z.')) throw new Error('올바른 글눈 온라인 시험 링크가 아닙니다. 선생님이 공유한 링크 전체를 열어 주세요.');
+    if (typeof DecompressionStream === 'undefined') throw new Error('이 브라우저는 압축 해제를 지원하지 않습니다. 최신 Chrome·Edge·Safari를 사용해 주세요.');
+    const ds = new DecompressionStream('deflate-raw');
+    const stream = new Blob([b64urlToBytes(raw.slice(2))]).stream().pipeThrough(ds);
+    const text = await new Response(stream).text();
+    const p = JSON.parse(text);
+    if (!p || p.v !== 1 || !Array.isArray(p.items)) throw new Error('시험 데이터를 읽지 못했습니다.');
+    return p;
+  }
+
+  const draftKey = () => payload ? `geulnun.online.v1.${payload.code}` : '';
+  function saveDraft() {
+    if (!payload) return;
+    try {
+      localStorage.setItem(draftKey(), JSON.stringify({
+        grade: $('inGrade').value, cls: $('inClass').value, num: $('inNum').value, name: $('inName').value,
+        answers, essays, memo: $('memoText').value, blurCount,
+      }));
+      $('saveState').textContent = '임시저장됨 · ' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    } catch {}
+  }
+
+  function loadDraft() {
+    try {
+      const s = JSON.parse(localStorage.getItem(draftKey()) || 'null');
+      if (!s) return;
+      if (s.grade) $('inGrade').value = s.grade;
+      if (s.cls) $('inClass').value = s.cls;
+      if (s.num) $('inNum').value = s.num;
+      if (s.name) $('inName').value = s.name;
+      if (s.memo) $('memoText').value = s.memo;
+      if (typeof s.blurCount === 'number') blurCount = s.blurCount;
+      Object.assign(answers, s.answers || {});
+      Object.assign(essays, s.essays || {});
+    } catch {}
+  }
+
+  function renderExam(p) {
+    payload = p;
+    document.title = p.title + ' — 글눈 온라인 응시';
+    $('title').textContent = p.title + (p.subject ? ` (${p.subject})` : '');
+    $('codeTag').textContent = '시험코드: ' + p.code;
+    $('inGrade').value = String(p.grade || 1);
+    const clsSel = $('inClass');
+    clsSel.innerHTML = '<option value="">선택</option>' + (p.classes || [1]).map(c => `<option value="${c}">${c}반</option>`).join('');
+    $('inName').placeholder = p.nameRequired ? '이름 (필수)' : '이름 (선택)';
+    loadDraft();
+
+    const stimCol = $('stimCol');
+    stimCol.innerHTML = '';
+    if (!p.stimuli || !p.stimuli.length) {
+      $('examGrid').classList.add('single');
+      stimCol.classList.add('hidden');
+    } else {
+      for (const s of p.stimuli) {
+        const card = document.createElement('section');
+        card.className = 'card';
+        const h = document.createElement('h2');
+        h.textContent = `[제시자료 ${s.n}]` + (s.title ? ' ' + s.title : '');
+        const body = document.createElement('div');
+        body.className = 'stim-body';
+        body.textContent = s.content;
+        body.addEventListener('mouseup', () => {
+          if (!hlOn) return;
+          const sel = window.getSelection();
+          if (!sel || sel.isCollapsed || !body.contains(sel.anchorNode) || !body.contains(sel.focusNode)) return;
+          try {
+            const range = sel.getRangeAt(0);
+            const mark = document.createElement('mark');
+            mark.className = 'hl';
+            mark.title = '클릭하면 형광펜 해제';
+            mark.onclick = () => { mark.replaceWith(document.createTextNode(mark.textContent || '')); };
+            range.surroundContents(mark);
+            sel.removeAllRanges();
+          } catch {}
+        });
+        card.append(h, body);
+        if (s.source) {
+          const src = document.createElement('div');
+          src.className = 'muted';
+          src.style.marginTop = '8px';
+          src.textContent = '출처: ' + s.source;
+          card.append(src);
+        }
+        stimCol.append(card);
+      }
+    }
+
+    const itemCol = $('itemCol');
+    itemCol.innerHTML = '';
+    for (const q of p.items) {
+      const card = document.createElement('section');
+      card.className = 'card';
+      const h = document.createElement('h2');
+      h.textContent = `${q.n}번 (${q.points}점 · ${q.type})`;
+      const prompt = document.createElement('div');
+      prompt.style.whiteSpace = 'pre-wrap';
+      prompt.textContent = q.prompt;
+      card.append(h, prompt);
+      if (q.conditions && q.conditions.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'conds';
+        for (const c of q.conditions) { const li = document.createElement('li'); li.textContent = c; ul.append(li); }
+        card.append(ul);
+      }
+
+      if (q.type === '논술형') {
+        const key = String(q.n);
+        const ta = document.createElement('textarea');
+        ta.rows = Math.max(6, q.lines || 8);
+        ta.placeholder = '논술형 답안을 작성하세요.';
+        ta.value = essays[key] || '';
+        const meta = document.createElement('div');
+        meta.className = 'meta-line';
+        const cnt = document.createElement('span');
+        const updateCnt = () => { cnt.textContent = `공백 포함 ${ta.value.length}자 · 공백 제외 ${ta.value.replace(/\s/g, '').length}자`; };
+        ta.oninput = () => { essays[key] = ta.value; updateCnt(); saveDraft(); };
+        updateCnt();
+        meta.append(cnt);
+        card.append(ta, meta);
+      } else if (q.blanks && q.blanks.length > 1) {
+        for (const b of q.blanks) {
+          const row = document.createElement('div');
+          row.className = 'blank-row';
+          const lbl = document.createElement('span');
+          lbl.className = 'muted';
+          lbl.textContent = b.desc || b.id;
+          const inp = document.createElement('input');
+          inp.className = 'ans';
+          inp.value = answers[b.id] || '';
+          inp.oninput = () => { answers[b.id] = inp.value; saveDraft(); };
+          row.append(lbl, inp);
+          card.append(row);
+        }
+      } else {
+        const ansKey = (q.unitIds && q.unitIds.length === 1) ? q.unitIds[0] : `q:${q.n}`;
+        const multiline = q.lines > 1 || q.type === '문장형' || q.type === '요소형' || q.type === '응답형';
+        const field = document.createElement(multiline ? 'textarea' : 'input');
+        if (multiline) field.rows = Math.max(3, q.lines || 3);
+        else field.className = 'ans';
+        field.placeholder = q.type === '요소형' ? '각 요소를 줄바꿈으로 구분해 작성하면 좋습니다.' : '답안을 입력하세요.';
+        field.value = answers[ansKey] || '';
+        const meta = document.createElement('div');
+        meta.className = 'meta-line';
+        const cnt = document.createElement('span');
+        const updateCnt = () => { if (multiline) cnt.textContent = `${field.value.length}자`; };
+        field.oninput = () => { answers[ansKey] = field.value; updateCnt(); saveDraft(); };
+        updateCnt();
+        meta.append(cnt);
+        card.append(field, meta);
+      }
+      itemCol.append(card);
+    }
+
+    $('studentBar').classList.remove('hidden');
+    $('examGrid').classList.remove('hidden');
+    $('submitBar').classList.remove('hidden');
+    if (!p.form) {
+      $('submitBtn').classList.add('hidden');
+      showNotice('이 링크는 파일 제출 전용입니다. 답안을 작성한 뒤 아래 [답안 파일(.json) 저장]을 눌러 선생님께 제출하세요.');
+    }
+  }
+
+  function buildSubmission() {
+    const grade = Number($('inGrade').value);
+    const cls = Number($('inClass').value);
+    const num = Number($('inNum').value);
+    const name = $('inName').value.trim();
+    if (!Number.isInteger(grade) || grade < 1 || !Number.isInteger(cls) || cls < 1 || !Number.isInteger(num) || num < 1) {
+      throw new Error('학년·반·번호를 먼저 정확히 입력해 주세요.');
+    }
+    if (payload.nameRequired && !name) throw new Error('이름을 입력해 주세요.');
+    return {
+      v: 1,
+      code: payload.code,
+      grade, class: cls, number: num,
+      name: name || null,
+      answers: { ...answers },
+      ...(Object.keys(essays).length ? { essays: { ...essays } } : {}),
+      blurCount,
+      elapsedSec: Math.round((Date.now() - startedAt) / 1000),
+      submittedAt: new Date().toISOString(),
+    };
+  }
+
+  function downloadJson(sub) {
+    const blob = new Blob([JSON.stringify(sub, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${sub.code}_${sub.grade}-${sub.class}-${String(sub.number).padStart(2, '0')}${sub.name ? '_' + sub.name : ''}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function submitToGoogleForm(sub) {
+    const f = $('gfForm');
+    f.action = payload.form.action;
+    f.innerHTML = '';
+    const who = `${sub.grade}-${sub.class}-${sub.number}` + (sub.name ? ` ${sub.name}` : '');
+    for (const [name, value] of [
+      [payload.form.code, sub.code],
+      [payload.form.student, who],
+      [payload.form.payload, JSON.stringify(sub)],
+    ]) {
+      const inp = document.createElement('input');
+      inp.type = 'hidden'; inp.name = name; inp.value = value;
+      f.append(inp);
+    }
+    $('submitBtn').disabled = true;
+    $('submitBtn').textContent = '제출 중…';
+    const done = () => {
+      $('submitBtn').disabled = false;
+      $('submitBtn').textContent = '다시 제출하기';
+      const box = $('doneBox');
+      box.textContent = `제출을 완료했습니다! (${who} · ${new Date().toLocaleTimeString('ko-KR')}) 만약 학교 네트워크가 구글 설문을 막는 경우를 대비해 아래 [답안 파일(.json) 저장]으로 사본을 남겨 두셔도 됩니다.`;
+      box.classList.remove('hidden');
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    let finished = false;
+    const finishOnce = () => { if (!finished) { finished = true; done(); } };
+    $('gfFrame').onload = finishOnce;
+    setTimeout(finishOnce, 2500);
+    f.submit();
+  }
+
+  for (const id of ['inGrade', 'inClass', 'inNum', 'inName', 'memoText']) $(id).addEventListener('input', saveDraft);
+  $('hlBtn').onclick = () => { hlOn = !hlOn; $('hlBtn').classList.toggle('active', hlOn); };
+  $('memoBtn').onclick = () => $('memoBox').classList.toggle('hidden');
+  $('memoClose').onclick = () => $('memoBox').classList.add('hidden');
+  $('fontMinus').onclick = () => { fontSize = Math.max(13, fontSize - 1); document.documentElement.style.setProperty('--fs', fontSize + 'px'); };
+  $('fontPlus').onclick = () => { fontSize = Math.min(24, fontSize + 1); document.documentElement.style.setProperty('--fs', fontSize + 'px'); };
+  $('downloadBtn').onclick = () => {
+    try { downloadJson(buildSubmission()); } catch (e) { alert(e.message); }
+  };
+  $('submitBtn').onclick = () => {
+    try {
+      const sub = buildSubmission();
+      if (!confirm('답안을 제출할까요?')) return;
+      submitToGoogleForm(sub);
+    } catch (e) { alert(e.message); }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && payload) {
+      blurCount++;
+      saveDraft();
+      const b = $('blurWarn');
+      b.textContent = `다른 창·탭으로 이동한 기록이 ${blurCount}회 감지되었습니다. 응시에 집중해 주세요.`;
+      b.classList.remove('hidden');
+    }
+  });
+
+  decodeHash(location.hash).then(renderExam).catch(e => showNotice(e.message));
+})();
+</script>
+</body>
+</html>

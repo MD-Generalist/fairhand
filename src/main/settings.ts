@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DataError } from '../core/types.js';
+import type { OnlineFormConfig } from '../core/online-exam.js';
 import type { RunStat } from '../shared/estimate.js';
 import { CONCURRENCY_CHOICES, DEFAULT_ANSWER_POSITIONS, DEFAULT_CONCURRENCY, EFFORTS, GEMINI_MODELS, MODELS, OPENAI_MODELS, THEMES, type EffortLevel, type ModelId, type Profile, type Rotation, type Settings, type Theme } from '../shared/ipc.js';
 
@@ -54,6 +55,15 @@ function parseStats(v: unknown): Record<string, RunStat> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function parseOnlineForm(v: unknown): OnlineFormConfig | undefined {
+  if (!isObj(v)) return undefined;
+  const actionUrl = optStr(v.actionUrl), examCodeEntry = optStr(v.examCodeEntry), studentEntry = optStr(v.studentEntry), payloadEntry = optStr(v.payloadEntry);
+  if (!actionUrl || !/^https:\/\/docs\.google\.com\/forms\/d\/e\/[a-zA-Z0-9_-]+\/formResponse$/.test(actionUrl)) return undefined;
+  if (![examCodeEntry, studentEntry, payloadEntry].every(x => x && /^entry\.\d+$/.test(x))) return undefined;
+  const formUrl = optStr(v.formUrl);
+  return { actionUrl, examCodeEntry: examCodeEntry!, studentEntry: studentEntry!, payloadEntry: payloadEntry!, ...(formUrl ? { formUrl } : {}) };
+}
+
 /** 기본 프로필을 보장하고, 사용중이 목록에 없으면 기본 프로필로 */
 function normalize(s: Settings): Settings {
   const 프로필 = s.프로필.some(p => p.id === DEFAULT_PROFILE.id) ? s.프로필 : [{ ...DEFAULT_PROFILE }, ...s.프로필];
@@ -67,6 +77,7 @@ export function parseSettings(raw: unknown, platform: NodeJS.Platform = process.
   const 프로필 = Array.isArray(raw.프로필) ? raw.프로필.map(v => parseProfile(v, platform)).filter((p): p is Profile => p !== null) : d.프로필;
   const seen = new Set<string>();
   const 전사기록 = parseStats(raw.전사기록);
+  const 온라인폼 = parseOnlineForm(raw.온라인폼);
   return normalize({
     학기폴더: optAbs(raw.학기폴더, platform) ?? null,
     명단: optAbs(raw.명단, platform) ?? null,
@@ -80,6 +91,7 @@ export function parseSettings(raw: unknown, platform: NodeJS.Platform = process.
     답위치: typeof raw.답위치 === 'boolean' ? raw.답위치 : DEFAULT_ANSWER_POSITIONS,
     동시장수: (CONCURRENCY_CHOICES as readonly unknown[]).includes(raw.동시장수) ? (raw.동시장수 as number) : DEFAULT_CONCURRENCY,
     ...(전사기록 ? { 전사기록 } : {}),
+    ...(온라인폼 ? { 온라인폼 } : {}),
   });
 }
 

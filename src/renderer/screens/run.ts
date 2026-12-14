@@ -16,6 +16,7 @@ import { runMeter } from '../../shared/estimate.js';
 import { estimateLine, liveEstimateText, withSetEffort } from '../lib/run-estimate.js';
 import { badgeLabel, isSubscription, kindKey, modelLabel } from '../lib/badge.js';
 import { appendFiles, coversSaved, dropSlot, hasFile, moveBefore, nextRotation, pendingPages, saveRanges, SHEET_ACCEPT, sheetKind, sortByName } from '../lib/sheets.js';
+import { openOnlineImportDialog, openOnlineLinkDialog } from './online-exam.js';
 import { openRegionBatch } from './region-batch.js';
 import { showSettingsTab } from './settings.js';
 
@@ -341,7 +342,13 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     pickBtn.disabled = saving;
     pickBtn.className = picked.length ? '' : 'primary';
     pickBtn.textContent = picked.length ? t('run.addFiles') : t('run.pickFiles');
-    uploadBox.append(el('div', { class: 'row' }, pickBtn, fileInput, el('span', { class: 'muted' }, t('run.dropHint'))), uploadStatus);
+    uploadBox.append(
+      el('div', { class: 'row' },
+        pickBtn, fileInput,
+        el('button', { disabled: saving || running || !data, onclick: () => { if (data) openOnlineLinkDialog(ctx, { 폴더: data.폴더 }); } }, t('online.link.openBtn')),
+        el('button', { disabled: saving || running || !data, onclick: () => { if (data) openOnlineImportDialog(ctx, data, async () => { await refresh(); }); } }, t('online.import.openBtn')),
+        el('span', { class: 'muted' }, t('run.dropHint'))),
+      uploadStatus);
     const fresh = data ? justSaved.filter(p => data!.pages.includes(p)) : []; // 그사이 지운 장은 뺀다
     if (fresh.length) uploadBox.append(newPagesRow(fresh));
     if (!picked.length || !data) return;

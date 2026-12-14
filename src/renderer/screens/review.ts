@@ -177,12 +177,13 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     el('button', { onclick: () => setZoom(1) }, t('review.fit')), el('span', { class: 'muted' }, t('review.zoomHelp')));
   // 답 자리 띠: 단위를 누르면 그림을 그 높이로 옮기고 그 자리를 잠깐 보인다(그림 위 끌기는 막지 않는다)
   const spotBox = el('div', { class: 'answer-spot', 'aria-hidden': 'true' });
-  viewer.append(viewerBar, img, spotBox);
+  const noImageBox = el('div', { class: 'no-image hidden' }, t('review.onlineNoImage'));
+  viewer.append(viewerBar, img, noImageBox, spotBox);
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   function hideSpot(): void { spotBox.classList.remove('flash'); }
   /** 교사가 잡은 답 칸(답영역)이 먼저, 없으면 AI가 전사 때 돌려준 위치. 둘 다 없거나 그림을 아직 받지 못했으면 움직이지 않는다 */
   function showSpot(단위: string): void {
-    if (!T || !data || !img.complete || !img.naturalHeight) return;
+    if (!T || !data || !data.pages.includes(T.page) || !img.complete || !img.naturalHeight) return;
     const s = answerSpot(data.key, T, 단위);
     if (!s) return;
     const W = img.offsetWidth, H = img.offsetHeight, top = img.offsetTop + s.y * H, left = img.offsetLeft + s.x * W;
@@ -286,7 +287,12 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     T = saved ? structuredClone(saved) : blankTranscript(page);
     dirty = false;
     hideSpot();
-    img.src = imageUrl(data.폴더, page);
+    const hasImg = data.pages.includes(page);
+    viewerBar.classList.toggle('hidden', !hasImg);
+    img.classList.toggle('hidden', !hasImg);
+    noImageBox.classList.toggle('hidden', hasImg);
+    if (hasImg) img.src = imageUrl(data.폴더, page);
+    else img.removeAttribute('src');
     renderEditor(); renderList();
   }
 
@@ -342,9 +348,10 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   const redoBtn = el('button', { class: 'small redo-page', onclick: () => void redoPage() });
   function syncRedo(): void {
     const confirmed = data?.key.확인?.완료 === true;
-    redoBtn.disabled = redoing || !T || !confirmed;
+    const hasImg = !!T && !!data?.pages.includes(T.page);
+    redoBtn.disabled = redoing || !T || !confirmed || !hasImg;
     redoBtn.textContent = t(redoing ? 'review.redoRunning' : 'review.redo');
-    redoBtn.title = confirmed ? t('review.redoTitle') : t('common.notConfirmed');
+    redoBtn.title = !hasImg ? t('review.onlineNoImage') : confirmed ? t('review.redoTitle') : t('common.notConfirmed');
   }
   /** 도는 동안 장 목록·전사 칸을 잠근다. 그사이 고친 것이나 넘긴 장이 새 전사와 섞이지 않게(한 장이라 짧다) */
   function lockForRedo(on: boolean): void {

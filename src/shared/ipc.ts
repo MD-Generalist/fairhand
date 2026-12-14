@@ -2,6 +2,8 @@ import type { AnswerPdfOptions, AnswerPdfResult } from '../core/answer-pdf.js';
 import type { CriteriaOptions } from '../core/criteria.js';
 import type { ExamDoc } from '../core/exam.js';
 import type { ExamExportOptions } from '../core/exam-doc.js';
+import type { OnlineFormConfig } from '../core/online-exam.js';
+import type { OnlineColumnMap } from '../core/online-import.js';
 import type { CaseChange, CaseRevertRequest } from '../core/cases.js';
 import type { AnswerKey, Case, EssayFeedback, MaskRect, Student, Transcript, TranscribeMode, UploadRecord } from '../core/types.js';
 import type { ChangedAnswerCase } from '../core/unit-map.js';
@@ -51,7 +53,7 @@ export const DEFAULT_CONCURRENCY = 3;
  * 답위치: 전사할 때 단위마다 답의 세로 위치도 받는다(답안지별 검토에서 단위를 누르면 그림이 그 자리로).
  * 동시장수: '전사 시작'에서 한꺼번에 전사하는 장 수(CONCURRENCY_CHOICES)
  */
-export interface Settings { 학기폴더: string | null; 명단: string | null; 기본회전: Rotation; 프로필: Profile[]; 사용중: string | null; 언어: Language; 자동업데이트: boolean; 자동설치: boolean; 화면색: Theme; 답위치: boolean; 동시장수: number; 전사기록?: Record<string, RunStat> }
+export interface Settings { 학기폴더: string | null; 명단: string | null; 기본회전: Rotation; 프로필: Profile[]; 사용중: string | null; 언어: Language; 자동업데이트: boolean; 자동설치: boolean; 화면색: Theme; 답위치: boolean; 동시장수: number; 전사기록?: Record<string, RunStat>; 온라인폼?: OnlineFormConfig | null }
 export interface SecretView { 저장됨: boolean; 끝4자?: string; 열림?: boolean }   // 열림 false = 봉인은 있으나 이 PC에서 못 풀어 다시 입력 필요
 export interface CliStatusView { installed: boolean; version?: string; tooOld?: boolean; loggedIn?: boolean; subscriptionType?: string; configDir?: string; command?: string; minVersion?: string }
 export interface TrashEntry { id: string; 원래이름: string; 삭제일시: string; 글?: string; 학년?: number; 반?: number[]; 쪽수?: number; 전사수?: number }
@@ -75,6 +77,9 @@ export interface ExamAuditFindingView { 문항: number; 심각도: '경고' | '�
 export interface ExamAuditResultView { 요약: string; 항목: ExamAuditFindingView[] }
 export type ExamVariantKindView = '동형' | '쉬움' | '어려움';
 export interface ExamVariantResultView { 이름: string; 문항: ExamDoc['문항']; 설명: string[] }
+export interface OnlineLinkView { url: string; code: string; bytes: number; qrOk: boolean }
+export interface OnlineImportPreviewView { headers: string[]; sampleRows: string[][]; totalRows: number; guessedMap: OnlineColumnMap; examCodes: string[] }
+export interface OnlineImportResultView { 추가: number; 건너뜀: number; 경고: string[]; 엑셀?: string; 엑셀오류?: string }
 /** 다시확인: 다시 판정(규칙·모델)이 이미 확인한 판정을 바꿔 확인을 푼 장. 다시 판정만 채운다 */
 export interface RejudgeResult { 바뀐장: { page: number; 변경: string[] }[]; 다시확인?: number[]; 엑셀?: string; 엑셀오류?: string }
 export interface JudgeResult extends RejudgeResult { failed: { page: number; error: string }[] }
@@ -110,7 +115,7 @@ export const CHANNELS = {
   secretView: 'secret:view', secretSet: 'secret:set', secretClear: 'secret:clear', secretTest: 'secret:test',
   cliStatus: 'cli:status', cliLogin: 'cli:login', cliInstall: 'cli:install',
   listSets: 'set:list', createSet: 'set:create', deleteSet: 'set:delete', listTrash: 'trash:list', restoreSet: 'trash:restore', purgeSet: 'trash:purge', readSet: 'set:read', saveKey: 'set:save-key', importKey: 'set:import-key', exportKey: 'set:export-key', attachSource: 'set:attach-source', readSourceText: 'set:source-text', saveSourceText: 'set:save-source-text', exportAnswerPdf: 'set:export-answer-pdf', exportCriteria: 'set:export-criteria',
-  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', examAudit: 'exam:audit', examVariant: 'exam:variant', exportExam: 'exam:export', createSetFromExam: 'exam:create-set', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
+  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', examAudit: 'exam:audit', examVariant: 'exam:variant', exportExam: 'exam:export', createSetFromExam: 'exam:create-set', inspectOnlineForm: 'online:inspect-form', buildOnlineLink: 'online:build-link', previewOnlineImport: 'online:preview-import', commitOnlineImport: 'online:commit-import', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
   saveTranscript: 'review:save', buildResult: 'review:build-result', openResult: 'review:open-result', buildCumulative: 'review:build-cumulative', setUnitResults: 'review:unit-results',
   setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', findAnswerRegionsMulti: 'ai:find-regions-multi', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
   applyCase: 'case:apply', revertCase: 'case:revert', removeCase: 'case:remove', rejudge: 'judge:rule', judgeWithModel: 'judge:model', feedbackPage: 'feedback:page', feedbackAll: 'feedback:all',
@@ -124,7 +129,7 @@ export interface GeulnunApi {
   getSettings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
   pickFolder(): Promise<string | null>;
-  pickFile(kind: 'roster' | 'exe' | 'json'): Promise<string | null>;
+  pickFile(kind: 'roster' | 'exe' | 'json' | 'online'): Promise<string | null>;
   askLeave(): Promise<LeaveChoice>;                 // 저장하지 않은 변경이 있을 때: 저장 후 나가기/저장하지 않고 나가기/나가지 않기
   openExternal(link: ExternalLink): Promise<void>;
   revealPath(p: string): Promise<void>;
@@ -163,6 +168,10 @@ export interface GeulnunApi {
   examVariant(input: { 원안: ExamDoc; 종류: ExamVariantKindView; 대상문항?: number[] }): Promise<ExamVariantResultView>;
   exportExam(doc: ExamDoc, opts: ExamExportOptions): Promise<string | null>;
   createSetFromExam(doc: ExamDoc): Promise<SetInfo>;
+  inspectOnlineForm(url: string): Promise<OnlineFormConfig>;
+  buildOnlineLink(input: { 폴더?: string; doc?: ExamDoc; nameRequired?: boolean; variant?: string; form?: OnlineFormConfig | null; code?: string }): Promise<OnlineLinkView>;
+  previewOnlineImport(폴더: string, filePath: string): Promise<OnlineImportPreviewView>;
+  commitOnlineImport(폴더: string, filePath: string, map: OnlineColumnMap, examCodeFilter?: string): Promise<OnlineImportResultView>;
   extractText(name: string, data: ArrayBuffer): Promise<string>;
   reviseKey(input: { 글: string; 문제: string; 지문?: string; 문제그림?: ArrayBuffer[]; 지문그림?: ArrayBuffer[]; 현재: { 정량: AnswerKey['정량']; 정성: AnswerKey['정성'] }; 지시: string; 앞선지시?: string[] }): Promise<KeyDraftResult>;   // txt·hwpx에서 글만(hwp·docx는 안내 오류)
   tryPage(폴더: string, jpeg: ArrayBuffer): Promise<Transcript>;

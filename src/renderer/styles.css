@@ -666,3 +666,11 @@ dialog.answer-pdf .pdf-status .path { overflow-wrap: anywhere; }
 /* 채점 기준 안내문 창: 선택지 밑 풀이는 상자 글자 줄에 맞춰 들인다 */
 dialog.criteria-export fieldset .muted.sub { margin: -2px 0 2px 22px; font-size: var(--fs-m); }
 .criteria-row { margin-top: var(--sp-3); }
+
+/* 온라인 시험 링크·응답 가져오기 창 및 온라인 제출 답안 자리표시 */
+dialog.online-dialog { width: min(860px, 92vw); max-height: 88vh; display: flex; flex-direction: column; gap: 10px; }
+dialog.online-dialog .online-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+dialog.online-dialog .online-url { width: 100%; font-family: monospace; font-size: var(--fs-s); resize: vertical; }
+dialog.online-dialog .online-table-wrap { overflow-x: auto; max-height: 220px; border: 1px solid var(--line-2); border-radius: var(--r-s); }
+dialog.online-dialog input[type="url"], dialog.online-dialog input[type="text"] { flex: 1; min-width: 220px; }
+.viewer .no-image { padding: 48px 24px; text-align: center; color: var(--text-2); border: 1px dashed var(--line); border-radius: var(--r); margin: 24px; background: var(--surface-2); }

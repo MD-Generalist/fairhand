@@ -23,8 +23,11 @@ import type { SettingsStore } from './settings.js';
 import type { Updater } from './update.js';
 import { copySampleSet, makeDefaultSemester } from './sample.js';
 import { exportAnswerPdf } from './answer-pdf.js';
+import { buildOnlineExamUrl, buildStudentExamPayload, type OnlineFormConfig } from '../core/online-exam.js';
+import type { OnlineColumnMap } from '../core/online-import.js';
 import { criteriaFile, examExportFile, writeCriteriaFile } from './criteria.js';
 import { createSetFromExam } from './exam.js';
+import { buildOnlineLinkForSet, commitOnlineImport, inspectGoogleFormUrl, previewOnlineImport } from './online.js';
 import type { PrintDocs } from './protocols.js';
 import { notifyArgs } from './notify.js';
 
@@ -214,6 +217,35 @@ export function registerIpc(d: IpcDeps): void {
     return r.filePath;
   });
   h(CHANNELS.createSetFromExam, async (raw: unknown): Promise<SetInfo> => createSetFromExam(await semester(), raw));
+  h(CHANNELS.inspectOnlineForm, async (url: unknown) => {
+    if (typeof url !== 'string' || !url.trim()) throw new DataError('구글 설문지 주소를 입력하세요');
+    return inspectGoogleFormUrl(url);
+  });
+  h(CHANNELS.buildOnlineLink, async (input: { 폴더?: string; doc?: unknown; nameRequired?: boolean; variant?: string; form?: OnlineFormConfig | null; code?: string }) => {
+    const savedForm = (await d.settings.load()).온라인폼 ?? undefined;
+    const form = input?.form === null ? undefined : (input?.form ?? savedForm);
+    if (input?.doc) {
+      const doc = parseExamDoc(input.doc, '온라인 시험 링크');
+      return buildOnlineExamUrl(buildStudentExamPayload(doc, { nameRequired: input.nameRequired === true, variant: input.variant, form, code: input.code }));
+    }
+    if (typeof input?.폴더 === 'string' && input.폴더) {
+      return buildOnlineLinkForSet(await setDir(input.폴더), { nameRequired: input.nameRequired === true, variant: input.variant, form, code: input.code });
+    }
+    throw new DataError('온라인 링크를 만들 시험 원안이나 세트가 없습니다');
+  });
+  h(CHANNELS.previewOnlineImport, async (폴더: string, filePath: unknown) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new DataError('응답 파일을 고르세요');
+    return previewOnlineImport(await setDir(폴더), filePath);
+  });
+  h(CHANNELS.commitOnlineImport, async (폴더: string, filePath: unknown, map: unknown, examCodeFilter?: unknown) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new DataError('응답 파일을 고르세요');
+    if (!map || typeof map !== 'object') throw new DataError('열 매핑 정보가 잘못되었습니다');
+    return commitOnlineImport(await setDir(폴더), filePath, map as OnlineColumnMap, {
+      examCodeFilter: typeof examCodeFilter === 'string' && examCodeFilter.trim() ? examCodeFilter.trim() : undefined,
+      roster: await roster().catch(() => null),
+      version: d.version,
+    });
+  });
   h(CHANNELS.extractText, async (name: string, data: ArrayBuffer) => (await import('../core/hwpx.js')).extractText(name, Buffer.from(data)));
   h(CHANNELS.tryPage, async (폴더: string, jpeg: ArrayBuffer) => d.bridge.tryPage(await setDir(폴더), Buffer.from(jpeg)));
   // 렌더러가 보낸 값은 형이 아니라 검사로 믿는다: 쪽 번호는 1 이상 정수만 파일 이름이 된다

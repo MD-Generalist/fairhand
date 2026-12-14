@@ -10,7 +10,7 @@ export function leaveDialogOptions(lang: Language): { type: 'question'; message:
 export const LEAVE_CHOICES: readonly LeaveChoice[] = ['save', 'discard', 'stay'];
 export const leaveChoice = (buttonIndex: number): LeaveChoice => LEAVE_CHOICES[buttonIndex] ?? 'stay';
 
-export type PickKind = 'roster' | 'exe' | 'json';
+export type PickKind = 'roster' | 'exe' | 'json' | 'online';
 
 /**
  * 파일 고르기 창의 형식 거르기. AI 도구(exe)는 Windows만 .exe·.cmd로 거른다: 맥·리눅스의 실행 파일은 확장자가 없어
@@ -18,6 +18,7 @@ export type PickKind = 'roster' | 'exe' | 'json';
  */
 export function pickFileOptions(kind: PickKind, platform: NodeJS.Platform): { properties: ('openFile' | 'showHiddenFiles')[]; filters: { name: string; extensions: string[] }[] } {
   if (kind === 'roster') return { properties: ['openFile'], filters: [{ name: '명단', extensions: ['xlsx', 'csv'] }] };
+  if (kind === 'online') return { properties: ['openFile'], filters: [{ name: '온라인 응답', extensions: ['xlsx', 'csv', 'json'] }] };
   if (kind === 'json') return { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] };
   return { properties: ['openFile', 'showHiddenFiles'], filters: platform === 'win32' ? [{ name: '실행 파일', extensions: ['exe', 'cmd'] }] : [] };
 }

@@ -13,6 +13,7 @@ import {
   splitLines, validateDesignStep, type ExamStep, type ExamWizardDraft,
 } from '../lib/exam-form.js';
 import { t } from '../lib/i18n.js';
+import { openOnlineLinkDialog } from './online-exam.js';
 import { requestOpenSet } from './key.js';
 
 /**
@@ -575,7 +576,16 @@ export function openExamWizard(ctx: Ctx): void {
     const exportBar = el('div', { class: 'card ew-card' },
       el('strong', {}, t('exam.export.title')),
       el('div', { class: 'row' }, kindSel, fmtSel, verSel, nameCb,
-        el('button', { class: 'primary', disabled: busy, onclick: () => void runExport() }, t('exam.export.btn'))),
+        el('button', { class: 'primary', disabled: busy, onclick: () => void runExport() }, t('exam.export.btn')),
+        el('button', {
+          disabled: busy,
+          onclick: () => {
+            try {
+              const doc = parseExamDoc(draft.doc, '온라인 시험 링크');
+              openOnlineLinkDialog(ctx, { doc, variant: exportOpts.변형 });
+            } catch (e) { setStatus((e as Error).message, true); }
+          },
+        }, t('online.link.openBtn'))),
       exportedFile ? el('div', { class: 'row' }, el('span', { class: 'path' }, exportedFile),
         el('button', { class: 'small', onclick: () => api.revealPath(exportedFile!).catch(e => showError(e.message)) }, t('common.reveal'))) : null);
 
