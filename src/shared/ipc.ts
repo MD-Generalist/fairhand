@@ -101,7 +101,7 @@ export type UpdateStatus =
   | { kind: 'disabled'; reason: 'dev' | 'off' | 'manual' } | { kind: 'idle' } | { kind: 'checking' } | { kind: 'none'; version: string }
   | { kind: 'available'; version: string } | { kind: 'downloading'; percent: number } | { kind: 'downloaded'; version: string } | { kind: 'error'; message: string };
 export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: string };
-export type ExternalLink = 'install' | 'codexInstall' | 'geminiKey' | 'openaiKey' | 'privacy' | 'guide' | 'releases';
+export type ExternalLink = 'install' | 'codexInstall' | 'geminiKey' | 'openaiKey' | 'privacy' | 'guide' | 'releases' | 'onlineFormTemplate';
 export type LeaveChoice = 'save' | 'discard' | 'stay';
 export type InstallKind = 'claude' | 'codex';
 /** 공식 문서의 설치 명령 그대로(Claude Code: code.claude.com/docs/ko/setup, Codex: github.com/openai/codex). 설치 창에서 돌리고, 누르기 전 확인 창에도 같은 글을 보인다 */

@@ -1,6 +1,6 @@
 import type { ExamDoc } from '../../core/exam.js';
 import { essayQuestions } from '../../core/key.js';
-import type { OnlineFormConfig } from '../../core/online-exam.js';
+import { isGoogleFormPublicUrl, type OnlineFormConfig } from '../../core/online-exam.js';
 import type { OnlineColumnMap } from '../../core/online-import.js';
 import type { OnlineImportPreviewView, OnlineImportResultView, OnlineLinkView, SetData } from '../../shared/ipc.js';
 import type { Ctx } from '../app.js';
@@ -19,7 +19,9 @@ export function openOnlineLinkDialog(ctx: Ctx, source: OnlineLinkSource): void {
   const { store, showInfo } = ctx;
   let busy = false;
   let formCfg: OnlineFormConfig | null = store.state.settings.온라인폼 ?? null;
-  let urlInputVal = formCfg?.actionUrl ?? '';
+  let urlInputVal = formCfg?.formUrl ?? formCfg?.actionUrl ?? '';
+  let waitingCopy = false;
+  let lastTriedClip = '';
   let nameRequired = true;
   let customCode = '';
   let result: OnlineLinkView | null = null;
@@ -34,7 +36,18 @@ export function openOnlineLinkDialog(ctx: Ctx, source: OnlineLinkSource): void {
     body,
     el('div', { class: 'row ew-foot' }, statusEl));
 
-  dlg.addEventListener('close', () => dlg.remove());
+  const onWindowFocus = () => {
+    if (busy || !dlg.open || (!waitingCopy && formCfg)) return;
+    void navigator.clipboard.readText().then(raw => {
+      const clip = raw.trim();
+      if (!clip || clip === lastTriedClip || clip === formCfg?.formUrl || !isGoogleFormPublicUrl(clip)) return;
+      lastTriedClip = clip;
+      urlInputVal = clip;
+      void connectForm(true);
+    }).catch(() => undefined);
+  };
+  window.addEventListener('focus', onWindowFocus);
+  dlg.addEventListener('close', () => { window.removeEventListener('focus', onWindowFocus); dlg.remove(); });
   dlg.addEventListener('cancel', e => { if (busy) e.preventDefault(); });
 
   function setStatus(msg: string, isErr = false): void {
@@ -43,17 +56,29 @@ export function openOnlineLinkDialog(ctx: Ctx, source: OnlineLinkSource): void {
     statusEl.className = `ew-status${isErr ? ' error' : ''}`;
   }
 
-  async function connectForm(): Promise<void> {
+  async function openTemplate(): Promise<void> {
+    if (busy) return;
+    try {
+      await api.openExternal('onlineFormTemplate');
+      waitingCopy = true;
+      setStatus(t('online.form.templateOpened'));
+      render();
+    } catch (e) { setStatus((e as Error).message, true); }
+  }
+
+  async function connectForm(fromClipboard = false): Promise<void> {
     if (busy) return;
     if (!urlInputVal.trim()) { setStatus(t('online.form.urlEmpty'), true); return; }
-    busy = true; closeBtn.disabled = true; setStatus(t('online.form.connecting')); render();
+    busy = true; closeBtn.disabled = true; setStatus(t(fromClipboard ? 'online.form.autoConnecting' : 'online.form.connecting')); render();
     try {
       const cfg = await api.inspectOnlineForm(urlInputVal.trim());
       const saved = await api.saveSettings({ 온라인폼: cfg });
       store.update({ settings: saved });
       formCfg = cfg;
+      waitingCopy = false;
       result = null;
-      setStatus(t('online.form.connected'));
+      setStatus(t(fromClipboard ? 'online.form.autoConnected' : 'online.form.connected'));
+      if (fromClipboard) showInfo(t('online.form.autoConnected'));
     } catch (e) { setStatus((e as Error).message, true); }
     finally { busy = false; closeBtn.disabled = false; render(); }
   }
@@ -112,8 +137,12 @@ export function openOnlineLinkDialog(ctx: Ctx, source: OnlineLinkSource): void {
           el('div', { class: 'path' }, `${formCfg.actionUrl} (${formCfg.examCodeEntry}, ${formCfg.studentEntry}, ${formCfg.payloadEntry})`),
           el('div', { class: 'row' }, el('button', { class: 'small', disabled: busy, onclick: () => void disconnectForm() }, t('online.form.disconnect'))))
         : el('div', { class: 'band warn' }, t('online.form.notConnected')),
+      el('div', { class: 'row' },
+        el('button', { class: formCfg ? '' : 'primary', disabled: busy, onclick: () => void openTemplate() }, t('online.form.createTemplate')),
+        el('span', { class: 'muted' }, t('online.form.templateHint'))),
+      waitingCopy ? el('div', { class: 'band info' }, t('online.form.templateOpened')) : null,
       el('div', { class: 'row' }, urlIn,
-        el('button', { class: formCfg ? '' : 'primary', disabled: busy, onclick: () => void connectForm() }, t('online.form.connect'))),
+        el('button', { disabled: busy, onclick: () => void connectForm(false) }, t('online.form.connect'))),
       el('details', {},
         el('summary', {}, t('online.form.guideTitle')),
         el('ol', { class: 'ew-list' },

@@ -26,17 +26,23 @@ export interface OnlineImportResult {
   엑셀오류?: string;
 }
 
-/** 구글 설문지 공개 링크(또는 미리 채워진 링크)에서 제출 주소와 3개 필드 번호(entry.xxx)를 자동으로 읽는다 */
+/** 구글 설문지 공개 링크(또는 단축 링크 forms.gle / 미리 채워진 링크)에서 제출 주소와 3개 필드 번호(entry.xxx)를 자동으로 읽는다 */
 export async function inspectGoogleFormUrl(rawUrl: string, fetchFn: typeof fetch = fetch): Promise<OnlineFormConfig> {
   const prefilled = parsePrefilledFormUrl(rawUrl);
   if (prefilled) return prefilled;
-  const actionUrl = normalizeGoogleFormAction(rawUrl);
-  const viewUrl = actionUrl.replace(/\/formResponse$/, '/viewform');
+  const trimmed = rawUrl.trim();
+  let u: URL;
+  try { u = new URL(trimmed); }
+  catch { throw new DataError('올바른 구글 설문지 주소(URL)가 아닙니다'); }
+  const viewUrl = u.protocol === 'https:' && u.hostname === 'forms.gle'
+    ? trimmed
+    : normalizeGoogleFormAction(trimmed).replace(/\/formResponse$/, '/viewform');
   let res: Response;
   try { res = await fetchFn(viewUrl, { redirect: 'follow' }); }
   catch (e) { throw new DataError(`구글 설문지에 연결하지 못했습니다: ${(e as Error).message}`); }
-  if (!res.ok) throw new DataError(`구글 설문지를 열지 못했습니다(HTTP ${res.status}). 공개 상태인지 확인하세요`);
-  return parseGoogleFormHtml(await res.text(), viewUrl);
+  if (!res.ok) throw new DataError(`구글 설문지를 열지 못했습니다(HTTP ${res.status}). 설문지를 [게시]했는지 확인하세요`);
+  const finalUrl = res.url && res.url.startsWith('https://docs.google.com/forms/d/e/') ? res.url : viewUrl;
+  return parseGoogleFormHtml(await res.text(), finalUrl);
 }
 
 /** 세트 폴더(원본/출제.json 또는 정답표.json)에서 학생용 GitHub Pages 링크를 만든다 */

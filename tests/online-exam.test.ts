@@ -7,7 +7,8 @@ import ExcelJS from 'exceljs';
 import type { ExamDoc } from '../src/core/exam.js';
 import {
   buildOnlineExamUrl, buildPayloadFromKey, buildStudentExamPayload, decodeExamHash, encodeExamHash,
-  normalizeGoogleFormAction, parseGoogleFormHtml, parsePrefilledFormUrl, type OnlineFormConfig,
+  isGoogleFormPublicUrl, normalizeGoogleFormAction, ONLINE_FORM_TEMPLATE_URL, parseGoogleFormHtml,
+  parsePrefilledFormUrl, type OnlineFormConfig,
 } from '../src/core/online-exam.js';
 import {
   extractExamCodes, guessColumnMap, parseCsv, parseStudentIdText, readOnlineTable, rowsToTranscripts,
@@ -106,6 +107,13 @@ test('구글 설문지 주소 정규화 및 미리 채워진 링크·HTML 자동
   // 질문이 2개뿐이면 오류
   const badHtml = `<script>var FB_PUBLIC_LOAD_DATA_ = [null,[null,[[1,"A",null,0,[[111]]],[2,"B",null,0,[[222]]]]]];</script>`;
   assert.throws(() => parseGoogleFormHtml(badHtml, 'https://docs.google.com/forms/d/e/1FAIpQLScTest/viewform'), /3개/);
+
+  // 템플릿 URL 및 공개 응답 URL(단축 링크 forms.gle 포함) 판별
+  assert.ok(ONLINE_FORM_TEMPLATE_URL.endsWith('/copy'));
+  assert.equal(isGoogleFormPublicUrl('https://docs.google.com/forms/d/e/1FAIpQLScABC/viewform'), true);
+  assert.equal(isGoogleFormPublicUrl('https://forms.gle/AbCdEf12345'), true);
+  assert.equal(isGoogleFormPublicUrl('https://docs.google.com/forms/d/1editId/edit'), false);
+  assert.equal(isGoogleFormPublicUrl('https://example.com/form'), false);
 });
 
 test('학생용 페이로드에는 정답·허용·예시답안·채점기준이 절대 포함되지 않는다 + 압축 왕복', () => {
@@ -241,6 +249,14 @@ test('main/online 통합: 설문지 검사(mock fetch)·링크 생성·XLSX/JSON
     const viewUrl = 'https://docs.google.com/forms/d/e/1FAIpQLScTestForm12345/viewform';
     const cfg = await inspectGoogleFormUrl(viewUrl, mockFetch);
     assert.deepEqual(cfg, { ...sampleForm, formUrl: viewUrl });
+
+    // forms.gle 단축 링크 리다이렉트 해석
+    const mockShortFetch = (async () => ({
+      ok: true, status: 200, url: viewUrl,
+      text: async () => `<script>var FB_PUBLIC_LOAD_DATA_ = ${JSON.stringify(fbData)};</script>`,
+    })) as unknown as typeof fetch;
+    const cfgShort = await inspectGoogleFormUrl('https://forms.gle/AbCdEf12345', mockShortFetch);
+    assert.deepEqual(cfgShort, { ...sampleForm, formUrl: viewUrl });
 
     // 2) 세트 생성 및 링크 만들기
     const doc = sampleDoc();

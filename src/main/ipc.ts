@@ -23,7 +23,7 @@ import type { SettingsStore } from './settings.js';
 import type { Updater } from './update.js';
 import { copySampleSet, makeDefaultSemester } from './sample.js';
 import { exportAnswerPdf } from './answer-pdf.js';
-import { buildOnlineExamUrl, buildStudentExamPayload, type OnlineFormConfig } from '../core/online-exam.js';
+import { buildOnlineExamUrl, buildStudentExamPayload, ONLINE_FORM_TEMPLATE_URL, type OnlineFormConfig } from '../core/online-exam.js';
 import type { OnlineColumnMap } from '../core/online-import.js';
 import { criteriaFile, examExportFile, writeCriteriaFile } from './criteria.js';
 import { createSetFromExam } from './exam.js';
@@ -33,7 +33,7 @@ import { notifyArgs } from './notify.js';
 
 /** 지문은 1단계 전사의 요청마다 지시문에 들어간다. 단편 한 편(수만 자)은 받되, 책 한 권을 붙여 장마다 보내는 일은 막는다 */
 const MAX_SOURCE_CHARS = 100_000;
-const LINKS: Record<ExternalLink, string> = { install: 'https://code.claude.com/docs/ko/setup', codexInstall: 'https://developers.openai.com/codex/cli', geminiKey: 'https://aistudio.google.com/apikey', openaiKey: 'https://platform.openai.com/api-keys', privacy: 'https://github.com/blueshadow62/fairhand/blob/main/PRIVACY.md', guide: 'https://github.com/blueshadow62/fairhand#readme', releases: 'https://github.com/blueshadow62/fairhand/releases/latest' };
+const LINKS: Record<ExternalLink, string> = { install: 'https://code.claude.com/docs/ko/setup', codexInstall: 'https://developers.openai.com/codex/cli', geminiKey: 'https://aistudio.google.com/apikey', openaiKey: 'https://platform.openai.com/api-keys', privacy: 'https://github.com/blueshadow62/fairhand/blob/main/PRIVACY.md', guide: 'https://github.com/blueshadow62/fairhand#readme', releases: 'https://github.com/blueshadow62/fairhand/releases/latest', onlineFormTemplate: ONLINE_FORM_TEMPLATE_URL };
 
 export interface IpcDeps { bridge: EngineBridge; settings: SettingsStore; secrets: SecretStore; version: string; window: () => BrowserWindow | null; updater: Updater; sampleDir: string; printDocs: PrintDocs }
 
