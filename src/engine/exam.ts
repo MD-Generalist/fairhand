@@ -3,7 +3,7 @@ import { itemPoints } from '../core/exam-check.js';
 import { formatKDot } from '../core/kdot.js';
 import { DataError } from '../core/types.js';
 import { EngineError, withRetry, type Effort, type StructuredProvider, type StructuredRequest } from './provider.js';
-import { EXAM_ITEMS_RULES, EXAM_RUBRIC_RULES, EXAM_STIMULUS_RULES, loadRules } from './rules.js';
+import { EXAM_AUDIT_RULES, EXAM_ITEMS_RULES, EXAM_RUBRIC_RULES, EXAM_STIMULUS_RULES, EXAM_VARIANT_RULES, loadRules } from './rules.js';
 
 export interface ExamInput {
   원안: ExamDoc;
@@ -184,3 +184,125 @@ export const draftExamItems = itemStage(false);
 export const reviseExamItems = itemStage(true);
 export const draftExamRubric = rubricStage(false);
 export const reviseExamRubric = rubricStage(true);
+
+// ── Phase 2: 4자 적합성 AI 진단(auditExam) 및 동형·수준별 변형(variantExam) ──
+
+export interface ExamAuditFinding {
+  문항: number;
+  심각도: '경고' | '제안';
+  분류: string;
+  내용: string;
+  수정제안: string;
+}
+export interface ExamAuditResult { 요약: string; 항목: ExamAuditFinding[] }
+
+const auditField = object({
+  summary: text,
+  findings: array(object({
+    item: int,
+    severity: choice(['경고', '제안'] as const),
+    category: text,
+    message: text,
+    suggestion: text,
+  })),
+});
+
+/** 확정된 원안(제시자료·문항·채점기준표·점수별 예시답안)의 4자 적합성과 채점 모호성을 AI로 진단한다 */
+export async function auditExam(provider: StructuredProvider, doc: ExamDoc, signal: AbortSignal, effort: Effort = 'high'): Promise<ExamAuditResult> {
+  parseExamDoc(doc);
+  const rules = await loadRules(EXAM_AUDIT_RULES);
+  const baseUser = JSON.stringify({ 원안: doc });
+  let req: StructuredRequest = {
+    system: [rules.본문.trimEnd(), '', '# K-DOT 1~5 사고수준 표', formatKDot()].join('\n'),
+    user: baseUser,
+    schema: auditField.schema,
+    effort,
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const raw = await withRetry(() => provider.complete(req, signal), signal);
+      const out = auditField.read(raw.output);
+      return {
+        요약: out.summary,
+        항목: out.findings.map(f => ({ 문항: f.item, 심각도: f.severity, 분류: f.category, 내용: f.message, 수정제안: f.suggestion })),
+      };
+    } catch (e) {
+      if (attempt >= 1 || !(e instanceof EngineError) || e.kind !== 'invalid-output') throw e;
+      req = { ...req, user: `${baseUser}\n\n이전 응답 검증 실패: ${e.message}. 스키마대로 다시 작성하세요.` };
+    }
+  }
+}
+
+export type ExamVariantKind = '동형' | '쉬움' | '어려움';
+export interface ExamVariantInput { 원안: ExamDoc; 종류: ExamVariantKind; 대상문항?: number[]; effort?: Effort }
+export interface ExamVariantResult { 이름: string; 문항: ExamDoc['문항']; 설명: string[] }
+
+const variantField = object({
+  variantName: text,
+  notes: checksField,
+  items: array(object({
+    number: int, prompt: text, conditions: array(text), type: choice(itemTypes),
+    kdot: int, task: str, difficulty: choice(difficulties), standard: str, lines: int,
+    intent: text, mistakes: array(text),
+    quant: array(object({ ...unitBase, answer: text, accepted: array(text), keywords: array(text), kind: choice(['인용', '용어', ''] as const) })),
+    qual: array(object(unitBase)),
+    samples: array(object({ level: choice(difficulties), score: num, answer: text, explanation: text })),
+  })),
+});
+
+/** 동형(A/B형) 또는 수준별(쉬움·어려움) 변형 문항 일체(발문·채점기준·예시답안)를 생성한다 */
+export async function variantExam(provider: StructuredProvider, input: ExamVariantInput, signal: AbortSignal): Promise<ExamVariantResult> {
+  parseExamDoc(input.원안);
+  if (!input.원안.문항.length) throw new DataError('변형할 문항이 없습니다');
+  const rules = await loadRules(EXAM_VARIANT_RULES);
+  const baseUser = JSON.stringify({
+    원안: input.원안,
+    변형종류: input.종류,
+    ...(input.대상문항?.length ? { 대상문항: input.대상문항 } : {}),
+  });
+  let req: StructuredRequest = {
+    system: [rules.본문.trimEnd(), '', '# K-DOT 1~5 사고수준 표', formatKDot()].join('\n'),
+    user: baseUser,
+    schema: variantField.schema,
+    effort: input.effort ?? 'high',
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const raw = await withRetry(() => provider.complete(req, signal), signal);
+      const out = variantField.read(raw.output);
+      if (out.items.length !== input.원안.문항.length) bad('변형 문항 수가 원본과 다름');
+      const 문항: ExamDoc['문항'] = out.items.map(q => {
+        const 번호 = q.number;
+        if (!q.mistakes.length || (q.type === '응답형' ? !q.qual.length : !q.quant.length)) bad(`${번호}번 변형 기준 누락`);
+        const item = {
+          번호, 발문: q.prompt, ...(q.conditions.length ? { 조건: q.conditions } : {}),
+          유형: q.type, kdot: q.kdot as KDotLevel,
+          ...(optText(q.task) ? { 수행요소: optText(q.task) } : {}),
+          난이도: q.difficulty, ...(optText(q.standard) ? { 성취기준: optText(q.standard) } : {}),
+          답란줄수: q.lines, 출제의도: q.intent, 예상오답: q.mistakes,
+          정량단위: q.quant.map(u => ({
+            id: u.id, 문항: 번호, 설명: u.description, 배점: u.points, 정답: u.answer,
+            ...(u.accepted.length ? { 허용: u.accepted } : {}),
+            ...(u.keywords.length ? { 핵심: u.keywords } : {}),
+            ...(q.type === '응답형' ? {} : { 유형: q.type }),
+            ...(u.kind ? { 종류: u.kind } : {}),
+          })),
+          정성단위: q.qual.map(u => ({ id: u.id, 문항: 번호, 설명: u.description, 배점: u.points })),
+          예시답안: q.samples.map(a => ({ 수준: a.level, 점수: a.score, 답안: a.answer, 해설: a.explanation })),
+        };
+        const max = itemPoints(item);
+        if (q.samples.length !== 3 || new Set(q.samples.map(a => a.level)).size !== 3 ||
+            q.samples.some(a => (a.level === '상' ? a.score !== max : a.level === '하' ? a.score !== 0 : a.score < 0 || a.score > max))) {
+          bad(`${번호}번 변형 예시답안 점수 오류`);
+        }
+        return item;
+      });
+      parseExamDoc({ ...input.원안, 문항 }, '변형 문항');
+      return { 이름: out.variantName, 문항, 설명: out.notes };
+    } catch (e) {
+      const err = e instanceof DataError ? new EngineError('invalid-output', e.message) : e;
+      if (attempt >= 1 || !(err instanceof EngineError) || err.kind !== 'invalid-output') throw err;
+      req = { ...req, user: `${baseUser}\n\n이전 응답 검증 실패: ${err.message}. 규칙에 맞게 다시 작성하세요.` };
+    }
+  }
+}

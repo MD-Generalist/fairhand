@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ExamDoc } from '../src/core/exam.js';
 import { parseKey } from '../src/core/key.js';
-import { draftExamItems, draftExamRubric, draftStimuli, reviseExamItems } from '../src/engine/exam.js';
+import { auditExam, draftExamItems, draftExamRubric, draftStimuli, reviseExamItems, variantExam } from '../src/engine/exam.js';
 import { EngineError, type RawResult, type StructuredProvider, type StructuredRequest } from '../src/engine/provider.js';
 import { EngineBridge } from '../src/main/engine-bridge.js';
 import { createSetFromExam, EXAM_DOC_FILE } from '../src/main/exam.js';
@@ -150,4 +150,49 @@ test('EngineBridge.runExamStage 및 createSetFromExam: 정답표·지문·출제
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('auditExam·variantExam: 4자 적합성 진단과 동형 변형 문항을 생성하고 검증한다', async () => {
+  const fullDoc: ExamDoc = {
+    ...baseDoc(),
+    제시자료: [{ 번호: 1, 제목: '에너지', 유형: '글', 내용: '위치 에너지가 운동 에너지로 전환된다.' }],
+    문항: [{
+      번호: 1, 발문: '에너지 전환 관계를 설명하시오.', 유형: '단답형', kdot: 1, 난이도: '하',
+      출제의도: '핵심 용어 파악', 예상오답: ['열에너지'],
+      정량단위: [{ id: '1-1', 문항: 1, 설명: '전환 형태', 정답: '운동 에너지', 배점: 2, 유형: '단답형' }],
+      정성단위: [],
+      예시답안: [
+        { 수준: '상', 점수: 2, 답안: '운동 에너지', 해설: '정확함' },
+        { 수준: '중', 점수: 0, 답안: '에너지', 해설: '구체성 부족' },
+        { 수준: '하', 점수: 0, 답안: '모름', 해설: '미충족' },
+      ],
+    }],
+  };
+  const pAudit = fixed([{
+    summary: '전반적으로 양호하나 허용 답 보강이 필요합니다.',
+    findings: [{ item: 1, severity: '제안', category: '복수 정답', message: '띄어쓰기 없는 표기도 인정할 수 있습니다.', suggestion: '1-1 허용 답에 운동에너지를 추가하세요.' }],
+  }]);
+  const audited = await auditExam(pAudit, fullDoc, signal, 'low');
+  assert.equal(audited.항목.length, 1);
+  assert.equal(audited.항목[0]!.분류, '복수 정답');
+
+  const pVar = fixed([{
+    variantName: 'B형(동형)',
+    notes: ['1번: 운동 에너지 대신 위치 에너지를 묻도록 변형'],
+    items: [{
+      number: 1, prompt: '전환 전 저장된 에너지의 의미를 쓰시오.', conditions: [], type: '단답형',
+      kdot: 1, task: '용어 회상', difficulty: '하', standard: '[9과05-01]', lines: 1,
+      intent: '위치 에너지 용어 회상', mistakes: ['운동 에너지'],
+      quant: [{ id: '1-1', description: '저장 에너지', points: 2, answer: '위치 에너지', accepted: ['위치에너지'], keywords: [], kind: '' }],
+      qual: [],
+      samples: [
+        { level: '상', score: 2, answer: '위치 에너지', explanation: '정답' },
+        { level: '중', score: 0, answer: '에너지', explanation: '핵심어 부족' },
+        { level: '하', score: 0, answer: '없음', explanation: '오답' },
+      ],
+    }],
+  }]);
+  const v = await variantExam(pVar, { 원안: fullDoc, 종류: '동형', effort: 'low' }, signal);
+  assert.equal(v.이름, 'B형(동형)');
+  assert.equal(v.문항[0]!.정량단위[0]!.정답, '위치 에너지');
 });

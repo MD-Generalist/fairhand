@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { answerPdfOptionsArg } from '../core/answer-pdf.js';
 import { criteriaOptionsArg } from '../core/criteria.js';
+import { parseExamDoc } from '../core/exam.js';
+import { examExportFileName, examExportOptionsArg } from '../core/exam-doc.js';
 import { maskRectArg, parseKey } from '../core/key.js';
 import { criteriaFileName, keyExportName, setFolderName } from '../core/names.js';
 import { appendUpload, loadSet, loadUploads, listPages, readSourceText, removePage, SOURCE_TEXT_FILE } from '../core/setio.js';
@@ -21,7 +23,7 @@ import type { SettingsStore } from './settings.js';
 import type { Updater } from './update.js';
 import { copySampleSet, makeDefaultSemester } from './sample.js';
 import { exportAnswerPdf } from './answer-pdf.js';
-import { criteriaFile, writeCriteriaFile } from './criteria.js';
+import { criteriaFile, examExportFile, writeCriteriaFile } from './criteria.js';
 import { createSetFromExam } from './exam.js';
 import type { PrintDocs } from './protocols.js';
 import { notifyArgs } from './notify.js';
@@ -191,6 +193,26 @@ export function registerIpc(d: IpcDeps): void {
   h(CHANNELS.examStimuli, (input: ExamStageRequest) => d.bridge.runExamStage('stimuli', input.수정 === true, examInput(input)));
   h(CHANNELS.examItems, (input: ExamStageRequest) => d.bridge.runExamStage('items', input.수정 === true, examInput(input)));
   h(CHANNELS.examRubric, (input: ExamStageRequest) => d.bridge.runExamStage('rubric', input.수정 === true, examInput(input)));
+  h(CHANNELS.examAudit, (raw: unknown) => d.bridge.auditExamDoc(parseExamDoc(raw, '출제 진단')));
+  h(CHANNELS.examVariant, (input: { 원안: unknown; 종류: unknown; 대상문항?: unknown }) => {
+    const doc = parseExamDoc(input?.원안, '변형 문항');
+    const 종류 = input?.종류 === '쉬움' || input?.종류 === '어려움' ? input.종류 : '동형';
+    const 대상문항 = Array.isArray(input?.대상문항) ? input.대상문항.filter((n): n is number => Number.isInteger(n) && n >= 1) : undefined;
+    return d.bridge.variantExamDoc({ 원안: doc, 종류, 대상문항 });
+  });
+  h(CHANNELS.exportExam, async (raw: unknown, rawOpts: unknown) => {
+    const doc = parseExamDoc(raw, '시험지 내보내기');
+    const o = examExportOptionsArg(rawOpts);
+    const r = await dialog.showSaveDialog(d.window()!, {
+      defaultPath: examExportFileName(doc, o),
+      filters: [o.형식 === 'hwpx' ? { name: 'HWPX', extensions: ['hwpx'] } : { name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    const lang = (await d.settings.load()).언어 === 'en' ? 'en' : 'ko';
+    await writeCriteriaFile(r.filePath, await examExportFile(doc, o, lang, new Date(), d.printDocs));
+    remember(exportedPaths, r.filePath);
+    return r.filePath;
+  });
   h(CHANNELS.createSetFromExam, async (raw: unknown): Promise<SetInfo> => createSetFromExam(await semester(), raw));
   h(CHANNELS.extractText, async (name: string, data: ArrayBuffer) => (await import('../core/hwpx.js')).extractText(name, Buffer.from(data)));
   h(CHANNELS.tryPage, async (폴더: string, jpeg: ArrayBuffer) => d.bridge.tryPage(await setDir(폴더), Buffer.from(jpeg)));
@@ -252,11 +274,11 @@ export function registerIpc(d: IpcDeps): void {
   h(CHANNELS.removeCase, async (폴더: string, 단위: string, 답: string) => d.bridge.removeCase(await setDir(폴더), 단위, 답));
   h(CHANNELS.rejudge, async (폴더: string) => d.bridge.rejudge(await setDir(폴더)));
   h(CHANNELS.judgeWithModel, async (폴더: string, opts: { pages?: unknown; 미채점?: unknown }) => d.bridge.judgeWithModel(await setDir(폴더), pageList(opts?.pages), e => d.window()?.webContents.send(CHANNELS.progress, e), { 미채점: opts?.미채점 === true }));
-  h(CHANNELS.feedbackPage, async (폴더: string, raw: unknown, 문항: unknown) => {
+  h(CHANNELS.feedbackPage, async (폴더: string, raw: unknown, 문항: unknown, opts?: { 검토?: unknown }) => {
     if (!Number.isInteger(문항)) throw new DataError('문항 번호가 정수가 아닙니다');
-    return d.bridge.feedbackPage(await setDir(폴더), raw, 문항 as number); // 전사 모양은 bridge가 parseTranscript로 검사한다
+    return d.bridge.feedbackPage(await setDir(폴더), raw, 문항 as number, { 검토: opts?.검토 === true }); // 전사 모양은 bridge가 parseTranscript로 검사한다
   });
-  h(CHANNELS.feedbackAll, async (폴더: string) => d.bridge.feedbackAll(await setDir(폴더), e => d.window()?.webContents.send(CHANNELS.progress, e)));
+  h(CHANNELS.feedbackAll, async (폴더: string, opts?: { 검토?: unknown }) => d.bridge.feedbackAll(await setDir(폴더), e => d.window()?.webContents.send(CHANNELS.progress, e), { 검토: opts?.검토 === true }));
   h(CHANNELS.createSampleSet, async () => ({ 폴더: await copySampleSet(d.sampleDir, await semester()) }));
   h(CHANNELS.makeDefaultSemester, async () => { const p = await makeDefaultSemester(app.getPath('documents')); await d.settings.save({ 학기폴더: p }); return p; });
   h(CHANNELS.updateStatus, async () => d.updater.status());

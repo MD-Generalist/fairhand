@@ -702,6 +702,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   const progressText = el('span');
   const pagesInput = el('input', { class: 'redo-input', placeholder: t('run.redoPlaceholder'), 'aria-label': t('run.redoPages') });
   let redoOpen = false;
+  let feedbackReview = false; // 켜면 AI 피드백 생성 뒤 Reviewer가 환각·과도한 칭찬을 한 번 더 검토한다
 
   async function run(opts: { pages?: number[]; force?: boolean }): Promise<void> {
     if (!data || running || trying) return;
@@ -797,7 +798,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     tick();
     const notify = (title: string, body: string) => void api.notify(title, body).catch(() => undefined);
     let r: JudgeResult | FeedbackResult | null = null, error: string | null = null;
-    try { r = kind === 'judge' ? await api.judgeWithModel(폴더, { 미채점: true }) : await api.feedbackAll(폴더); }
+    try { r = kind === 'judge' ? await api.judgeWithModel(폴더, { 미채점: true }) : await api.feedbackAll(폴더, { 검토: feedbackReview }); }
     catch (e) { error = (e as Error).message; }
     finally {
       clearInterval(timer); off(); tick(); running = false;
@@ -943,7 +944,9 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
         el('button', { disabled: running || trying || !confirmed || !hasEssay || !feedbackTodo(), title: t(hasEssay ? 'run.feedbackTitle' : 'run.feedbackNoEssay'), onclick: () => void aiRun('feedback') }, t('run.feedback')),
         el('button', { class: 'danger', disabled: !running, onclick: () => api.cancelRun().catch(e => showError(e.message)) }, t('run.cancel')),
         progressBar, progressText),
-      hasEssay ? null : el('div', { class: 'muted' }, t('run.feedbackNoEssay')),
+      hasEssay ? el('div', { class: 'row' }, el('label', { title: t('review.feedback.reviewHelp') },
+        el('input', { type: 'checkbox', checked: feedbackReview, disabled: running || trying, onchange: (e: Event) => { feedbackReview = (e.target as HTMLInputElement).checked; } }),
+        t('review.feedback.reviewOpt'))) : el('div', { class: 'muted' }, t('run.feedbackNoEssay')),
       el('div', { class: 'muted' }, t('run.startHelp')),
       el('div', { class: 'muted' }, t('run.twoStepHelp')),
       // 처음 쓰는 사람에게는 '전사 시작' 하나면 되어 답 위치 받기와 다시 전사할 장은 접어 둔다. 전사 칸을 다시 그려도 사용자가 연 상태는 그대로

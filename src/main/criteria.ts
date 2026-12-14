@@ -4,6 +4,8 @@ import path from 'node:path';
 import { buildCriteria, type CriteriaDoc, type CriteriaLang, type CriteriaOptions } from '../core/criteria.js';
 import { criteriaHtml } from '../core/criteria-html.js';
 import { criteriaHwpx } from '../core/criteria-hwpx.js';
+import { parseExamDoc } from '../core/exam.js';
+import { buildExamDoc, type ExamExportOptions } from '../core/exam-doc.js';
 import { DataError, type AnswerKey } from '../core/types.js';
 import { APP_SCHEME, printDocUrl, type PrintDocs } from './protocols.js';
 import { friendlyFsError } from './results.js';
@@ -49,6 +51,13 @@ export async function printCriteriaPdf(doc: CriteriaDoc, docs: PrintDocs): Promi
 export async function criteriaFile(key: AnswerKey, o: CriteriaOptions, lang: CriteriaLang, now: Date, docs: PrintDocs): Promise<Buffer> {
   const doc = buildCriteria(key, o, lang, now);
   return o.형식 === 'hwpx' ? criteriaHwpx(doc, now) : printCriteriaPdf(doc, docs);
+}
+
+/** 출제 원안 → 고른 형식(PDF·HWPX)의 파일 내용 */
+export async function examExportFile(raw: unknown, o: ExamExportOptions, lang: CriteriaLang, now: Date, docs: PrintDocs): Promise<Buffer> {
+  const doc = parseExamDoc(raw, '시험지 내보내기');
+  const built = buildExamDoc(doc, o, lang, now);
+  return o.형식 === 'hwpx' ? criteriaHwpx(built, now) : printCriteriaPdf(built, docs);
 }
 
 /** 임시 이름(.part)에 쓴 뒤 바꿔, 쓰다 끊겨도 반쪽 파일이 그 이름으로 남지 않게 한다 */

@@ -8,6 +8,7 @@ export const escapeHtml = (s: string): string =>
 const lines = (s: string): string => s.split('\n').map(escapeHtml).join('<br>');
 
 function block(b: CriteriaBlock): string {
+  if (b.kind === 'pageBreak') return '<div class="page-break"></div>';
   if (b.kind === 'heading') return `<h2>${escapeHtml(b.text)}</h2>`;
   if (b.kind === 'note') return `<p class="note">${lines(b.text)}</p>`;
   if (b.kind === 'list') return `<ul>${b.items.map(i => `<li>${lines(i)}</li>`).join('')}</ul>`;

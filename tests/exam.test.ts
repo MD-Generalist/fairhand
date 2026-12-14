@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { examSourceText, examToKey, parseExamDoc, type ExamDoc } from '../src/core/exam.js';
 import { checkExam, checkItem, itemPoints } from '../src/core/exam-check.js';
+import { buildExamDoc, examExportFileName, examExportOptionsArg } from '../src/core/exam-doc.js';
+import { criteriaHtml } from '../src/core/criteria-html.js';
+import { criteriaHwpx } from '../src/core/criteria-hwpx.js';
+import { extractText } from '../src/core/hwpx.js';
 import { formatKDot, KDOT } from '../src/core/kdot.js';
 import { DataError } from '../src/core/types.js';
 import {
@@ -127,4 +131,27 @@ test('exam-form: 초안 검증·반 파싱·조건 조립·로컬 임시저장�
   const re = renumberItems([sampleDoc().문항[1]!]);
   assert.equal(re[0]!.번호, 1);
   assert.equal(re[0]!.정량단위[0]!.문항, 1);
+});
+
+test('buildExamDoc·HWPX·HTML: 통합형·분리형(쪽 나눔)·교사용 원안·변형 버전 출력이 모두 동작한다', async () => {
+  const base = sampleDoc();
+  const doc: ExamDoc = {
+    ...base,
+    변형버전: [{ 이름: 'B형(동형)', 문항: base.문항.map(q => ({ ...q, 발문: `[B형] ${q.발문}` })) }],
+  };
+  const now = new Date('2026-12-14T00:00:00Z');
+  assert.deepEqual(examExportOptionsArg({ 형식: 'hwpx', 종류: 'split', 이름칸: true, 변형: 'B형(동형)' }), { 형식: 'hwpx', 종류: 'split', 이름칸: true, 변형: 'B형(동형)' });
+  assert.match(examExportFileName(doc, { 형식: 'hwpx', 종류: 'teacher', 변형: 'B형(동형)' }), /B형\(동형\)_교사용원안\.hwpx$/);
+
+  const combined = buildExamDoc(doc, { 종류: 'combined', 이름칸: true }, 'ko', now);
+  assert.ok(!combined.blocks.some(b => b.kind === 'pageBreak'));
+  const split = buildExamDoc(doc, { 종류: 'split', 이름칸: false, 변형: 'B형(동형)' }, 'ko', now);
+  assert.ok(split.blocks.some(b => b.kind === 'pageBreak'));
+  const splitHtml = criteriaHtml(split, 'geulnun://app/criteria.css');
+  assert.ok(splitHtml.includes('<div class="page-break"></div>') && splitHtml.includes('[B형]'));
+
+  const teacher = buildExamDoc(doc, { 종류: 'teacher', 이름칸: false }, 'ko', now);
+  const hwpx = criteriaHwpx(teacher, now);
+  const extracted = await extractText('test.hwpx', hwpx);
+  assert.ok(extracted.includes('K-DOT 4') && extracted.includes('점수별 예시답안') && extracted.includes('배움은 삶이다'));
 });

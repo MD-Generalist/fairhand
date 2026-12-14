@@ -1,6 +1,7 @@
 import type { AnswerPdfOptions, AnswerPdfResult } from '../core/answer-pdf.js';
 import type { CriteriaOptions } from '../core/criteria.js';
 import type { ExamDoc } from '../core/exam.js';
+import type { ExamExportOptions } from '../core/exam-doc.js';
 import type { CaseChange, CaseRevertRequest } from '../core/cases.js';
 import type { AnswerKey, Case, EssayFeedback, MaskRect, Student, Transcript, TranscribeMode, UploadRecord } from '../core/types.js';
 import type { ChangedAnswerCase } from '../core/unit-map.js';
@@ -70,6 +71,10 @@ export interface ExamStageRequest {
   지시?: string; 앞선지시?: string[]; 수정?: boolean;
 }
 export interface ExamStageResult { 원안: ExamDoc; 점검: string[] }
+export interface ExamAuditFindingView { 문항: number; 심각도: '경고' | '제안'; 분류: string; 내용: string; 수정제안: string }
+export interface ExamAuditResultView { 요약: string; 항목: ExamAuditFindingView[] }
+export type ExamVariantKindView = '동형' | '쉬움' | '어려움';
+export interface ExamVariantResultView { 이름: string; 문항: ExamDoc['문항']; 설명: string[] }
 /** 다시확인: 다시 판정(규칙·모델)이 이미 확인한 판정을 바꿔 확인을 푼 장. 다시 판정만 채운다 */
 export interface RejudgeResult { 바뀐장: { page: number; 변경: string[] }[]; 다시확인?: number[]; 엑셀?: string; 엑셀오류?: string }
 export interface JudgeResult extends RejudgeResult { failed: { page: number; error: string }[] }
@@ -105,7 +110,7 @@ export const CHANNELS = {
   secretView: 'secret:view', secretSet: 'secret:set', secretClear: 'secret:clear', secretTest: 'secret:test',
   cliStatus: 'cli:status', cliLogin: 'cli:login', cliInstall: 'cli:install',
   listSets: 'set:list', createSet: 'set:create', deleteSet: 'set:delete', listTrash: 'trash:list', restoreSet: 'trash:restore', purgeSet: 'trash:purge', readSet: 'set:read', saveKey: 'set:save-key', importKey: 'set:import-key', exportKey: 'set:export-key', attachSource: 'set:attach-source', readSourceText: 'set:source-text', saveSourceText: 'set:save-source-text', exportAnswerPdf: 'set:export-answer-pdf', exportCriteria: 'set:export-criteria',
-  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', createSetFromExam: 'exam:create-set', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
+  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', examAudit: 'exam:audit', examVariant: 'exam:variant', exportExam: 'exam:export', createSetFromExam: 'exam:create-set', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
   saveTranscript: 'review:save', buildResult: 'review:build-result', openResult: 'review:open-result', buildCumulative: 'review:build-cumulative', setUnitResults: 'review:unit-results',
   setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', findAnswerRegionsMulti: 'ai:find-regions-multi', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
   applyCase: 'case:apply', revertCase: 'case:revert', removeCase: 'case:remove', rejudge: 'judge:rule', judgeWithModel: 'judge:model', feedbackPage: 'feedback:page', feedbackAll: 'feedback:all',
@@ -154,6 +159,9 @@ export interface GeulnunApi {
   examStimuli(input: ExamStageRequest): Promise<ExamStageResult>;
   examItems(input: ExamStageRequest): Promise<ExamStageResult>;
   examRubric(input: ExamStageRequest): Promise<ExamStageResult>;
+  examAudit(doc: ExamDoc): Promise<ExamAuditResultView>;
+  examVariant(input: { 원안: ExamDoc; 종류: ExamVariantKindView; 대상문항?: number[] }): Promise<ExamVariantResultView>;
+  exportExam(doc: ExamDoc, opts: ExamExportOptions): Promise<string | null>;
   createSetFromExam(doc: ExamDoc): Promise<SetInfo>;
   extractText(name: string, data: ArrayBuffer): Promise<string>;
   reviseKey(input: { 글: string; 문제: string; 지문?: string; 문제그림?: ArrayBuffer[]; 지문그림?: ArrayBuffer[]; 현재: { 정량: AnswerKey['정량']; 정성: AnswerKey['정성'] }; 지시: string; 앞선지시?: string[] }): Promise<KeyDraftResult>;   // txt·hwpx에서 글만(hwp·docx는 안내 오류)
@@ -199,10 +207,10 @@ export interface GeulnunApi {
   rejudge(폴더: string): Promise<RejudgeResult>;
   /** 글만 보내는 AI 채점(2단계). 미채점이면 미채점 단위가 남은 장의 그 단위만('AI 채점'), 아니면 고른 장의 모든 단위('모델로 다시 판정'). 진행은 onProgress */
   judgeWithModel(폴더: string, opts: { pages?: number[]; 미채점?: boolean }): Promise<JudgeResult>;
-  /** 고치던 전사 한 장의 논술형 문항 하나에 AI 피드백을 만들어 돌려준다(저장하지 않는다). 중단은 cancelRun */
-  feedbackPage(폴더: string, t: Transcript, 문항: number): Promise<EssayFeedback>;
-  /** 피드백이 없는 장·문항에 AI 피드백을 만들어 저장한다. 진행은 onProgress */
-  feedbackAll(폴더: string): Promise<FeedbackResult>;
+  /** 고치던 전사 한 장의 논술형 문항 하나에 AI 피드백을 만들어 돌려준다(저장하지 않는다). 검토=true면 Reviewer 단계로 다듬는다. 중단은 cancelRun */
+  feedbackPage(폴더: string, t: Transcript, 문항: number, opts?: { 검토?: boolean }): Promise<EssayFeedback>;
+  /** 피드백이 없는 장·문항에 AI 피드백을 만들어 저장한다. 검토=true면 Reviewer 단계로 다듬는다. 진행은 onProgress */
+  feedbackAll(폴더: string, opts?: { 검토?: boolean }): Promise<FeedbackResult>;
   updateStatus(): Promise<UpdateStatus>;
   /** 사용자가 누른 확인이라 자동 확인이 꺼져 있어도 한다. 개발 실행·맥 시험판이면 아무것도 하지 않는다 */
   checkUpdate(): Promise<void>;

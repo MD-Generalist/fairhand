@@ -1,6 +1,8 @@
 import { difficulties, itemTypes, parseExamDoc, stimulusTypes, type ExamDifficulty, type ExamItem, type KDotLevel, type Stimulus } from '../../core/exam.js';
 import { checkExam, checkItem, itemPoints } from '../../core/exam-check.js';
+import { DEFAULT_EXAM_EXPORT_OPTIONS, type ExamExportKind, type ExamExportOptions } from '../../core/exam-doc.js';
 import { KDOT } from '../../core/kdot.js';
+import type { ExamAuditResultView, ExamVariantKindView, ExamVariantResultView } from '../../shared/ipc.js';
 import type { Ctx } from '../app.js';
 import { api } from '../lib/api.js';
 import { filesToDraft } from '../lib/draft-files.js';
@@ -29,6 +31,10 @@ export function openExamWizard(ctx: Ctx): void {
   let attachedNotes: string[] = [];
   let refNotes: string[] = [];
   let reviseInputVal = '';
+  let auditResult: ExamAuditResultView | null = null;
+  let pendingVariant: ExamVariantResultView | null = null;
+  let exportOpts: ExamExportOptions = { ...DEFAULT_EXAM_EXPORT_OPTIONS };
+  let exportedFile: string | null = null;
 
   const stepBar = el('div', { class: 'ew-steps', role: 'tablist' });
   const body = el('div', { class: 'ew-body' });
@@ -38,6 +44,7 @@ export function openExamWizard(ctx: Ctx): void {
     if (busy || !confirm(t('exam.resetConfirm'))) return;
     draft = newExamDraft();
     attachedImages = []; attachedNotes = []; refNotes = []; reviseInputVal = '';
+    auditResult = null; pendingVariant = null; exportedFile = null;
     clearExamDraft(localStorage);
     setStatus('');
     render();
@@ -131,6 +138,54 @@ export function openExamWizard(ctx: Ctx): void {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** AI 4자 적합성 진단(제시자료·문항·채점기준·예시답안) */
+  async function runAudit(): Promise<void> {
+    if (busy) return;
+    let doc;
+    try { doc = parseExamDoc(draft.doc, '출제 진단'); }
+    catch (e) { setStatus((e as Error).message, true); return; }
+    setBusy(true, t('exam.audit.btn'));
+    try {
+      const res = await api.examAudit(doc);
+      if (!dlg.open) return;
+      auditResult = res;
+      setStatus(t('exam.audit.done', { n: res.항목.length }));
+    } catch (e) { setStatus((e as Error).message, true); }
+    finally { setBusy(false); }
+  }
+
+  /** 동형(A/B형)·수준별(쉬움·어려움) 변형 문항 생성 */
+  async function runVariant(kind: ExamVariantKindView): Promise<void> {
+    if (busy) return;
+    let doc;
+    try { doc = parseExamDoc(draft.doc, '변형 문항'); }
+    catch (e) { setStatus((e as Error).message, true); return; }
+    setBusy(true, t('exam.variant.running', { kind }));
+    try {
+      const res = await api.examVariant({ 원안: doc, 종류: kind });
+      if (!dlg.open) return;
+      pendingVariant = res;
+      setStatus(t('exam.variant.done', { name: res.이름 }));
+    } catch (e) { setStatus((e as Error).message, true); }
+    finally { setBusy(false); }
+  }
+
+  /** 문항지·답안지(통합형/분리형) 및 교사용 출제 원안을 HWPX·PDF로 내보낸다 */
+  async function runExport(): Promise<void> {
+    if (busy) return;
+    let doc;
+    try { doc = parseExamDoc(draft.doc, '시험지 내보내기'); }
+    catch (e) { setStatus((e as Error).message, true); return; }
+    setBusy(true, t('exam.export.btn'));
+    try {
+      const file = await api.exportExam(doc, exportOpts);
+      if (!dlg.open) return;
+      if (file) { exportedFile = file; setStatus(t('exam.export.done')); }
+      else setStatus('');
+    } catch (e) { setStatus((e as Error).message, true); }
+    finally { setBusy(false); }
   }
 
   /** 최종 글눈 세트를 만들고 문항 설정 탭으로 연다 */
@@ -448,15 +503,99 @@ export function openExamWizard(ctx: Ctx): void {
         qtyTable, qualTable, samplesBox);
     });
 
+    const auditBox = auditResult ? el('div', { class: 'card ew-card' },
+      el('strong', {}, t('exam.audit.title')),
+      el('div', {}, auditResult.요약),
+      ...(auditResult.항목.length ? auditResult.항목.map(f => el('div', { class: `band ${f.심각도 === '경고' ? 'warn' : 'info'}` },
+        el('div', { class: 'row' },
+          el('strong', {}, `${f.문항 ? `${f.문항}번` : t('exam.audit.all')} · ${f.분류} (${f.심각도})`),
+          el('span', { class: 'rb-gap' }),
+          el('button', {
+            class: 'small', disabled: busy,
+            onclick: () => { reviseInputVal = `${f.문항 ? `${f.문항}번: ` : ''}${f.수정제안}`; void runStage('rubric', true); },
+          }, t('exam.audit.apply'))),
+        el('div', {}, f.내용),
+        el('div', { class: 'muted' }, `${t('exam.audit.suggest')}: ${f.수정제안}`)))
+        : [el('div', { class: 'muted' }, t('exam.audit.none'))])) : null;
+
+    const variantPreview = pendingVariant ? el('div', { class: 'card ew-card' },
+      el('div', { class: 'row' },
+        el('strong', {}, t('exam.variant.preview', { name: pendingVariant.이름 })),
+        el('span', { class: 'rb-gap' }),
+        el('button', {
+          class: 'small primary', disabled: busy,
+          onclick: () => {
+            const v = pendingVariant!;
+            const existing = draft.doc.변형버전 ?? [];
+            const unique = existing.some(x => x.이름 === v.이름) ? `${v.이름} (${existing.length + 1})` : v.이름;
+            draft.doc.변형버전 = [...existing, { 이름: unique, 문항: v.문항 }];
+            pendingVariant = null; persist(); setStatus(t('exam.variant.saved', { name: unique })); render();
+          },
+        }, t('exam.variant.keep')),
+        el('button', {
+          class: 'small', disabled: busy,
+          onclick: () => {
+            if (!confirm(t('exam.variant.replaceConfirm'))) return;
+            draft.doc.문항 = pendingVariant!.문항;
+            pendingVariant = null; persist(); render();
+          },
+        }, t('exam.variant.replace')),
+        el('button', { class: 'small', disabled: busy, onclick: () => { pendingVariant = null; render(); } }, t('region.batch.close'))),
+      el('ul', { class: 'ew-list' }, ...pendingVariant.설명.map(s => el('li', {}, s))),
+      ...pendingVariant.문항.map(q => el('div', { class: 'ew-sample' },
+        el('strong', {}, `${q.번호}번 (${t(`unit.${q.유형}` as Parameters<typeof t>[0])} · K-DOT ${q.kdot} · ${q.난이도} · ${itemPoints(q)}${t('exam.ptUnit')})`),
+        el('div', {}, q.발문)))) : null;
+
+    const storedVariants = draft.doc.변형버전?.length ? el('div', { class: 'row' },
+      el('span', { class: 'muted' }, t('exam.variant.stored')),
+      ...draft.doc.변형버전.map((v, vi) => el('span', { class: 'band info' }, v.이름, ' ',
+        el('button', {
+          class: 'small', disabled: busy,
+          onclick: () => {
+            draft.doc.변형버전 = draft.doc.변형버전!.filter((_, j) => j !== vi);
+            if (!draft.doc.변형버전.length) delete draft.doc.변형버전;
+            if (exportOpts.변형 === v.이름) delete exportOpts.변형;
+            persist(); render();
+          },
+        }, '×')))) : null;
+
+    const kindSel = el('select', { disabled: busy, onchange: () => { exportOpts.종류 = kindSel.value as ExamExportKind; render(); } },
+      el('option', { value: 'combined', selected: exportOpts.종류 === 'combined' }, t('exam.export.combined')),
+      el('option', { value: 'split', selected: exportOpts.종류 === 'split' }, t('exam.export.split')),
+      el('option', { value: 'teacher', selected: exportOpts.종류 === 'teacher' }, t('exam.export.teacher')));
+    const fmtSel = el('select', { disabled: busy, onchange: () => { exportOpts.형식 = fmtSel.value === 'hwpx' ? 'hwpx' : 'pdf'; } },
+      el('option', { value: 'pdf', selected: exportOpts.형식 === 'pdf' }, 'PDF'),
+      el('option', { value: 'hwpx', selected: exportOpts.형식 === 'hwpx' }, 'HWPX'));
+    const verSel = draft.doc.변형버전?.length ? el('select', { disabled: busy, onchange: (e: Event) => { exportOpts.변형 = (e.target as HTMLSelectElement).value || undefined; } },
+      el('option', { value: '', selected: !exportOpts.변형 }, t('exam.export.original')),
+      ...draft.doc.변형버전.map(v => el('option', { value: v.이름, selected: exportOpts.변형 === v.이름 }, v.이름))) : null;
+    const nameCb = exportOpts.종류 !== 'teacher' ? el('label', { class: 'ew-inline' },
+      el('input', { type: 'checkbox', checked: exportOpts.이름칸, disabled: busy, onchange: (e: Event) => { exportOpts.이름칸 = (e.target as HTMLInputElement).checked; } }),
+      t('exam.export.nameBox')) : null;
+    const exportBar = el('div', { class: 'card ew-card' },
+      el('strong', {}, t('exam.export.title')),
+      el('div', { class: 'row' }, kindSel, fmtSel, verSel, nameCb,
+        el('button', { class: 'primary', disabled: busy, onclick: () => void runExport() }, t('exam.export.btn'))),
+      exportedFile ? el('div', { class: 'row' }, el('span', { class: 'path' }, exportedFile),
+        el('button', { class: 'small', onclick: () => api.revealPath(exportedFile!).catch(e => showError(e.message)) }, t('common.reveal'))) : null);
+
     return el('div', { class: 'ew-section' },
       el('div', { class: 'row' },
         el('button', { class: 'primary', disabled: busy, onclick: () => void runStage('rubric', false) }, t('exam.rubric.generateBtn')),
+        el('button', { class: 'small', disabled: busy, onclick: () => void runAudit() }, t('exam.audit.btn')),
+        el('button', { class: 'small', disabled: busy, onclick: () => void runVariant('동형') }, t('exam.variant.parallel')),
+        el('button', { class: 'small', disabled: busy, onclick: () => void runVariant('쉬움') }, t('exam.variant.easier')),
+        el('button', { class: 'small', disabled: busy, onclick: () => void runVariant('어려움') }, t('exam.variant.harder')),
         el('button', { class: 'small', disabled: busy, onclick: () => render() }, t('exam.rubric.recheck'))),
       warnings.length
         ? el('div', { class: 'band warn' }, el('strong', {}, t('exam.ruleWarnings', { n: warnings.length })), el('ul', { class: 'ew-list' }, ...warnings.map(w => el('li', {}, w))))
         : el('div', { class: 'band info' }, t('exam.ruleOk')),
+      auditBox,
+      storedVariants,
+      variantPreview,
       ...cards,
       revisePanel('rubric', t('exam.rubric.revisePlaceholder')),
+      exportBar,
       el('div', { class: 'row ew-nav' },
         el('button', { disabled: busy, onclick: () => goStep(2) }, t('exam.prev')),
         el('span', { class: 'rb-gap' }),

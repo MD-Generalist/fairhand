@@ -44,7 +44,8 @@ export type CriteriaBlock =
   | { kind: 'heading'; text: string }
   | { kind: 'table'; columns: CriteriaColumn[]; rows: string[][] }
   | { kind: 'note'; text: string }
-  | { kind: 'list'; items: string[] };
+  | { kind: 'list'; items: string[] }
+  | { kind: 'pageBreak' };
 export interface CriteriaDoc { lang: CriteriaLang; 제목: string; 머리: [string, string][]; blocks: CriteriaBlock[]; 끝: string }
 
 interface Labels {
@@ -167,6 +168,7 @@ export function buildCriteria(key: AnswerKey, o: Pick<CriteriaOptions, '정답' 
 export function criteriaText(doc: CriteriaDoc): string {
   const out = [doc.제목, ...doc.머리.map(([k, v]) => `${k}: ${v}`)];
   for (const b of doc.blocks) {
+    if (b.kind === 'pageBreak') continue;
     if (b.kind === 'table') out.push(b.columns.map(c => c.label).join('\t'), ...b.rows.map(r => r.join('\t')));
     else if (b.kind === 'list') out.push(...b.items);
     else out.push(b.text);

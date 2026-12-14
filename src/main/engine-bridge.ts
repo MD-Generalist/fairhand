@@ -16,19 +16,20 @@ import { CODEX, CodexProvider, codexEnv, codexStatus, locateCodex } from '../eng
 import { childEnv } from '../engine/env.js';
 import { GEMINI, GeminiProvider, testGeminiKey } from '../engine/gemini.js';
 import { OPENAI, OpenAIProvider, testOpenAIKey } from '../engine/openai.js';
-import { draftExamItems, draftExamRubric, draftStimuli, reviseExamItems, reviseExamRubric, reviseStimuli, type ExamInput, type ExamResult } from '../engine/exam.js';
-import { essayFeedback } from '../engine/feedback.js';
+import { auditExam, draftExamItems, draftExamRubric, draftStimuli, reviseExamItems, reviseExamRubric, reviseStimuli, variantExam, type ExamAuditResult, type ExamInput, type ExamResult, type ExamVariantInput, type ExamVariantResult } from '../engine/exam.js';
+import { essayFeedback, feedbackContextFromExam } from '../engine/feedback.js';
 import { judgePage } from '../engine/judge.js';
 import { draftKey, reviseKeyDraft, type KeyDraftInput, type KeyReviseInput } from '../engine/keydraft.js';
 import { imageToSend, regionImageToSend, type JpegMasker } from '../engine/privacy.js';
 import { combineRegions, findRegions, needsMoreRegionSamples, pickRegionSamplePages, REGION_SAMPLE_MAX, REGION_SAMPLE_MIN, type FoundRegions } from '../engine/regions.js';
 import { EngineError, userFacingMessage, type Effort, type TranscribeProvider } from '../engine/provider.js';
-import { FEEDBACK_RULES, JUDGE_RULES, loadRules, ONE_STEP_RULES, TRANSCRIBE_RULES } from '../engine/rules.js';
+import { EXAM_AUDIT_RULES, FEEDBACK_REVIEW_RULES, FEEDBACK_RULES, JUDGE_RULES, loadRules, ONE_STEP_RULES, TRANSCRIBE_RULES } from '../engine/rules.js';
 import { claudeStatus, locateClaude } from '../engine/status.js';
 import { transcribePage, transcribeSet } from '../engine/transcribe.js';
 import { DEFAULT_EFFORT, DEFAULT_MODEL, type CaseResult, type CaseRevertResult, type CliStatusView, type FeedbackResult, type JudgeResult, type KeyDraftResult, type MultiRegionResult, type Profile, type ProgressEvent, type RejudgeResult, type RunResult, type SaveKeyResult, type UnitResultsResult } from '../shared/ipc.js';
 import { addRun, runMeter, statKey, type RunStat } from '../shared/estimate.js';
 import { openInstall, openLogin } from './launch.js';
+import { readExamDoc } from './exam.js';
 import { rebuildResult, saveKeyFile } from './results.js';
 import type { SecretStore } from './secrets.js';
 import type { SettingsStore } from './settings.js';
@@ -184,6 +185,17 @@ export class EngineBridge {
       : stage === 'items' ? (revise ? reviseExamItems : draftExamItems)
       : (revise ? reviseExamRubric : draftExamRubric);
     return this.exclusive(async signal => fn(await this.provider(), { ...input, effort: input.effort ?? await this.effort() }, signal));
+  }
+
+  /** 출제 원안의 4자 적합성·채점 가능성 AI 진단(exam-audit-v1) */
+  async auditExamDoc(doc: ExamInput['원안']): Promise<ExamAuditResult> {
+    void EXAM_AUDIT_RULES;
+    return this.exclusive(async signal => auditExam(await this.provider(), doc, signal, await this.effort()));
+  }
+
+  /** 동형(A/B형)·수준별(쉬움·어려움) 변형 문항 생성(exam-variant-v1) */
+  async variantExamDoc(input: ExamVariantInput): Promise<ExamVariantResult> {
+    return this.exclusive(async signal => variantExam(await this.provider(), { ...input, effort: input.effort ?? await this.effort() }, signal));
   }
 
   private async roster(): Promise<Student[] | null> {
@@ -556,14 +568,19 @@ export class EngineBridge {
 
   /**
    * 답안지별 검토의 'AI 피드백': 화면에서 고치던 전사(저장 전 판정 포함)로 한 문항의 피드백을 만들어 돌려준다.
-   * 저장하지 않는다: 선생님이 읽고 고친 뒤 장을 저장할 때 함께 저장된다
+   * 원본/출제.json이 있으면 발문·예시답안을 함께 참고하고, 검토 옵션을 켜면 Reviewer 단계로 한 번 더 다듬는다. 저장은 하지 않는다
    */
-  async feedbackPage(setDir: string, raw: unknown, 문항: number): Promise<EssayFeedback> {
+  async feedbackPage(setDir: string, raw: unknown, 문항: number, opts: { 검토?: boolean } = {}): Promise<EssayFeedback> {
     return this.exclusive(async signal => {
       const { key } = await this.confirmedSet(setDir);
       if (!essayQuestions(key).includes(문항)) throw new DataError(`${문항}번은 논술형 문항이 아닙니다`);
       const t = parseTranscript(JSON.stringify(raw), '검토 화면');
-      return (await essayFeedback(await this.provider(), key, await loadRules(FEEDBACK_RULES), t, 문항, signal, await this.effortFor(key))).피드백;
+      const examDoc = await readExamDoc(setDir);
+      const reviewRules = opts.검토 ? await loadRules(FEEDBACK_REVIEW_RULES) : undefined;
+      return (await essayFeedback(await this.provider(), key, await loadRules(FEEDBACK_RULES), t, 문항, signal, await this.effortFor(key), undefined, {
+        itemContext: feedbackContextFromExam(examDoc, 문항),
+        reviewRules,
+      })).피드백;
     });
   }
 
@@ -571,7 +588,7 @@ export class EngineBridge {
    * 채점 실행의 'AI 피드백': 글 전체가 있고 피드백이 아직 없는 장·문항만 만들어 저장한다(선생님이 고친 피드백을 덮어쓰지 않는다).
    * 장 단위로 묶어 설정의 동시 장 수만큼 한꺼번에 처리하고(같은 장의 여러 문항은 차례로 저장해 덮어쓰지 않게), 판정과 확인 표시는 그대로 둔다
    */
-  async feedbackAll(setDir: string, onProgress: (e: ProgressEvent) => void): Promise<FeedbackResult> {
+  async feedbackAll(setDir: string, onProgress: (e: ProgressEvent) => void, opts: { 검토?: boolean } = {}): Promise<FeedbackResult> {
     return this.exclusive(async signal => {
       const { key, transcripts } = await this.confirmedSet(setDir);
       const qs = essayQuestions(key).map(String);
@@ -579,6 +596,8 @@ export class EngineBridge {
       const total = perPage.reduce((n, x) => n + x.qs.length, 0);
       if (!total) throw new DataError('피드백을 만들 글이 없습니다(논술형 글 전체가 있는 장은 모두 피드백이 있습니다)');
       const provider = await this.provider(), rules = await loadRules(FEEDBACK_RULES), effort = await this.effortFor(key);
+      const examDoc = await readExamDoc(setDir);
+      const reviewRules = opts.검토 ? await loadRules(FEEDBACK_REVIEW_RULES) : undefined;
       const 동시 = (await this.deps.settings.load()).동시장수;
       const failed: FeedbackResult['failed'] = [];
       let done = 0, 만든 = 0;
@@ -587,7 +606,10 @@ export class EngineBridge {
         for (const q of pageQs) {
           if (signal.aborted) return false;
           try {
-            const r = await essayFeedback(provider, key, rules, cur, Number(q), signal, effort);
+            const r = await essayFeedback(provider, key, rules, cur, Number(q), signal, effort, undefined, {
+              itemContext: feedbackContextFromExam(examDoc, Number(q)),
+              reviewRules,
+            });
             const next = { ...cur, 피드백: { ...cur.피드백, [q]: r.피드백 } };
             await saveTranscript(setDir, next);
             cur = next; 만든++;

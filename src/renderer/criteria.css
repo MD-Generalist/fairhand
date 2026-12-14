@@ -25,3 +25,4 @@ td.l { text-align: left; }
 ul { margin: 0; padding-left: 5mm; }
 li { margin: 0 0 1mm; break-inside: avoid; }
 .made { margin: 8mm 0 0; padding-top: 2mm; border-top: 0.25mm solid #c9d2e0; font-size: 8.5pt; color: #666; text-align: right; break-inside: avoid; }
+.page-break { break-before: page; page-break-before: always; height: 0; }

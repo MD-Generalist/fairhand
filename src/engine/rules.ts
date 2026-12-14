@@ -12,9 +12,12 @@ export const ONE_STEP_RULES = 'transcribe-v1';
 export const TRANSCRIBE_RULES = 'transcribe-v2';
 export const JUDGE_RULES = 'judge-v1';
 export const FEEDBACK_RULES = 'feedback-v1';
+export const FEEDBACK_REVIEW_RULES = 'feedback-review-v1';
 export const EXAM_STIMULUS_RULES = 'exam-stimulus-v1';
 export const EXAM_ITEMS_RULES = 'exam-items-v1';
 export const EXAM_RUBRIC_RULES = 'exam-rubric-v1';
+export const EXAM_AUDIT_RULES = 'exam-audit-v1';
+export const EXAM_VARIANT_RULES = 'exam-variant-v1';
 /** 이 규칙 판의 전사가 판정까지 받는지(transcribe-v1). 아니면 받은 단위는 미채점에서 시작한다 */
 export const judgesInTranscribe = (버전: string): boolean => 버전 === ONE_STEP_RULES;
 

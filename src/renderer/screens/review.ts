@@ -80,6 +80,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
   let zoom = 1;
   let essayOpen = true; // 논술형 글 전체 칸을 접었는지(장을 넘겨도 같은 상태로)
   let feedbackBusy = false; // AI 피드백을 만드는 동안 장 이동·저장·다른 실행을 잠근다
+  let feedbackReview = false; // 켜면 Generator 뒤 Reviewer 단계로 과도한 칭찬·환각·근거 없는 제안을 한 번 더 검토한다
   let feedbackQ: number | null = null;
   let feedbackStarted = 0;
   let feedbackCancelled = false;
@@ -575,7 +576,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
           for (const fn of feedbackRenders) fn();
           feedbackTimer = setInterval(() => { feedbackTick?.(); }, 1000);
           try {
-            const made = await api.feedbackPage(data!.폴더, tr, q);
+            const made = await api.feedbackPage(data!.폴더, tr, q, { 검토: feedbackReview });
             if (T === tr) { tr.피드백 = { ...tr.피드백, [String(q)]: made }; touch(); }
           } catch (e) {
             const msg = (e as Error).message;
@@ -592,16 +593,18 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
         const label = () => (mine ? t('review.feedback.makingSec', { sec: Math.round((Date.now() - feedbackStarted) / 1000) })
           : t(f ? 'review.feedback.redo' : 'review.feedback.make'));
         const button = el('button', { class: 'small', disabled: feedbackBusy || !text.trim(), title: t('review.feedback.privacy'), onclick: () => void make() }, label());
+        const revBox = el('input', { type: 'checkbox', checked: feedbackReview, disabled: feedbackBusy, onchange: () => { feedbackReview = revBox.checked; } });
+        const revOpt = el('label', { title: t('review.feedback.reviewHelp') }, revBox, t('review.feedback.reviewOpt'));
         if (mine) feedbackTick = () => { button.textContent = label(); };
         if (!f) {
           wrap.classList.add('row');
-          put(wrap, button, stopBtn, el('span', { class: 'muted' }, t('review.feedback.help')));
+          put(wrap, button, stopBtn, revOpt, el('span', { class: 'muted' }, t('review.feedback.help')));
           return;
         }
         wrap.classList.remove('row');
         const ok = el('input', { type: 'checkbox', checked: f.확인 === true, disabled: feedbackBusy, onchange: () => { f.확인 = ok.checked || undefined; touch(); } });
         put(wrap,
-          el('div', { class: 'row' }, el('strong', {}, t('review.feedback.title', { n: q })), el('label', {}, ok, t('review.feedback.checked')), button, stopBtn),
+          el('div', { class: 'row' }, el('strong', {}, t('review.feedback.title', { n: q })), el('label', {}, ok, t('review.feedback.checked')), revOpt, button, stopBtn),
           growArea(f.글, v => { f.글 = v; touch(); }, { rows: 6, label: t('review.feedback.title', { n: q }) }));
       };
       feedbackRenders.push(paint);

@@ -88,7 +88,8 @@ function headerXml(): string {
 }
 
 const run = (ch: number, text: string): string => (text ? `<hp:run charPrIDRef="${ch}"><hp:t>${escapeXml(text)}</hp:t></hp:run>` : `<hp:run charPrIDRef="${ch}"/>`);
-const para = (pa: number, ch: number, text: string, inner = ''): string => `<hp:p paraPrIDRef="${pa}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">${inner}${run(ch, text)}</hp:p>`;
+const para = (pa: number, ch: number, text: string, inner = '', pageBreak = false): string =>
+  `<hp:p paraPrIDRef="${pa}" styleIDRef="0" pageBreak="${pageBreak ? 1 : 0}" columnBreak="0" merged="0">${inner}${run(ch, text)}</hp:p>`;
 
 /** 첫 문단에 붙는 구역 설정(용지·여백)과 쪽 번호(아래 가운데) */
 function sectionStart(): string {
@@ -138,12 +139,21 @@ function table(b: Extract<CriteriaBlock, { kind: 'table' }>, id: number): string
 export function sectionXml(doc: CriteriaDoc): string {
   const body: string[] = [para(PA.title, CH.title, doc.제목, sectionStart())];
   body.push(para(PA.body, CH.body, doc.머리.map(([k, v]) => `${k}: ${v}`).join('    ')));
-  let tableId = 1;
+  let tableId = 1, nextBreak = false;
   for (const b of doc.blocks) {
-    if (b.kind === 'heading') body.push(para(PA.heading, CH.heading, b.text));
-    else if (b.kind === 'note') body.push(...b.text.split('\n').map(l => para(PA.note, CH.note, l)));
-    else if (b.kind === 'list') body.push(...b.items.map(i => para(PA.list, CH.body, `• ${i.replace(/\n/g, ' ')}`)));
-    else body.push(table(b, tableId++));
+    if (b.kind === 'pageBreak') { nextBreak = true; continue; }
+    if (b.kind === 'heading') { body.push(para(PA.heading, CH.heading, b.text, '', nextBreak)); nextBreak = false; }
+    else if (b.kind === 'note') {
+      const ls = b.text.split('\n');
+      ls.forEach((l, i) => body.push(para(PA.note, CH.note, l, '', nextBreak && i === 0)));
+      nextBreak = false;
+    } else if (b.kind === 'list') {
+      b.items.forEach((item, i) => body.push(para(PA.list, CH.body, `• ${item.replace(/\n/g, ' ')}`, '', nextBreak && i === 0)));
+      nextBreak = false;
+    } else {
+      if (nextBreak) { body.push(para(PA.body, CH.body, '', '', true)); nextBreak = false; }
+      body.push(table(b, tableId++));
+    }
   }
   body.push(para(PA.made, CH.made, doc.끝));
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec ${NS}>${body.join('')}</hs:sec>`;

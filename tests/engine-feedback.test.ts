@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseKey } from '../src/core/key.js';
 import { parseTranscript } from '../src/core/transcript.js';
-import { essayFeedback, feedbackRequest, feedbackText } from '../src/engine/feedback.js';
-import { FEEDBACK_RULES, loadRules } from '../src/engine/rules.js';
+import { essayFeedback, feedbackContextFromExam, feedbackRequest, feedbackText } from '../src/engine/feedback.js';
+import { FEEDBACK_REVIEW_RULES, FEEDBACK_RULES, loadRules } from '../src/engine/rules.js';
 import { EngineError, type RawResult, type StructuredProvider, type StructuredRequest } from '../src/engine/provider.js';
 import type { AnswerKey, Transcript } from '../src/core/types.js';
 
@@ -62,4 +62,41 @@ test('parseTranscript: 피드백은 모양이 틀리거나 글이 빈 항목만 
   const raw = { ...t, 피드백: { '9': { 글: '좋아요', 규칙: 'feedback-v1', 일시: 'x', 확인: true }, '8': { 글: 3 }, '7': { 글: '   ', 규칙: 'feedback-v1', 일시: 'x' } } };
   assert.deepEqual(parseTranscript(JSON.stringify(raw), 'p04.json').피드백, { '9': { 글: '좋아요', 규칙: 'feedback-v1', 일시: 'x', 확인: true } });
   assert.equal(parseTranscript(JSON.stringify({ ...t, 피드백: [] }), 'p04.json').피드백, undefined);
+});
+
+test('essayFeedback(Reviewer + 출제 원안 연동): itemContext를 포함하고 Reviewer 2단계로 검토·수정한다', async () => {
+  const reviewRules = await loadRules(FEEDBACK_REVIEW_RULES);
+  const itemContext = feedbackContextFromExam({
+    버전: 'exam-v1', 제목: '시험', 학기: '2026 2학기', 대상: { 학년: 3, 반: [1] }, 성취기준: [], 평가요소: [], 제시자료: [],
+    문항: [{
+      번호: 9, 발문: '지문 문장을 인용해 논술하시오.', 조건: ['비계 용어 포함'], 유형: '논술형', kdot: 4, 난이도: '상',
+      정량단위: [], 정성단위: [],
+      예시답안: [{ 수준: '상', 점수: 2, 답안: '배움은 삶이다... 비계...', 해설: '모두 충족' }],
+    }],
+  }, 9);
+  const calls: StructuredRequest[] = [];
+  const p: StructuredProvider = {
+    id: 'api',
+    async complete(req): Promise<RawResult> {
+      calls.push(req);
+      if (calls.length === 1) return { output: out('배움은 삶이다'), model: 'm', inputTokens: 100, outputTokens: 40 };
+      return {
+        output: {
+          issues: ['과도한 칭찬을 담백하게 다듬음'],
+          summary: '핵심 인용을 정확히 활용했어요.',
+          strengths: [{ quote: '배움은 삶이다', comment: '문장을 정확히 인용했어요.' }],
+          improvements: [{ quote: '', comment: '교사의 도움을 뜻하는 핵심 용어를 덧붙여 보세요.' }],
+        },
+        model: 'm', inputTokens: 120, outputTokens: 50,
+      };
+    },
+  };
+  const r = await essayFeedback(p, key, rules, t, 9, signal, 'medium', () => new Date('2026-12-14T00:00:00Z'), { itemContext, reviewRules });
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[0]!.user).itemContext.prompt, '지문 문장을 인용해 논술하시오.');
+  assert.ok(calls[1]!.system.includes('feedback-review-v1'));
+  assert.equal(r.피드백.규칙, 'feedback-v1+feedback-review-v1');
+  assert.ok(r.피드백.글.startsWith('핵심 인용을 정확히 활용했어요.'));
+  assert.equal(r.inputTokens, 220);
+  assert.equal(r.outputTokens, 90);
 });
