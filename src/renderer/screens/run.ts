@@ -16,6 +16,7 @@ import { runMeter } from '../../shared/estimate.js';
 import { estimateLine, liveEstimateText, withSetEffort } from '../lib/run-estimate.js';
 import { badgeLabel, isSubscription, kindKey, modelLabel } from '../lib/badge.js';
 import { appendFiles, coversSaved, dropSlot, hasFile, moveBefore, nextRotation, pendingPages, saveRanges, SHEET_ACCEPT, sheetKind, sortByName } from '../lib/sheets.js';
+import { openLocalExamDialog } from './local-exam.js';
 import { openOnlineImportDialog, openOnlineLinkDialog } from './online-exam.js';
 import { openRegionBatch } from './region-batch.js';
 import { showSettingsTab } from './settings.js';
@@ -345,6 +346,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     uploadBox.append(
       el('div', { class: 'row' },
         pickBtn, fileInput,
+        el('button', { disabled: saving || running || !data, onclick: () => { if (data) openLocalExamDialog(ctx, data, { defaultMode: 'exam', onStopped: async () => { await refresh(); } }); } }, t('local.openBtn')),
         el('button', { disabled: saving || running || !data, onclick: () => { if (data) openOnlineLinkDialog(ctx, { 폴더: data.폴더 }); } }, t('online.link.openBtn')),
         el('button', { disabled: saving || running || !data, onclick: () => { if (data) openOnlineImportDialog(ctx, data, async () => { await refresh(); }); } }, t('online.import.openBtn')),
         el('span', { class: 'muted' }, t('run.dropHint'))),

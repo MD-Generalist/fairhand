@@ -4,6 +4,7 @@ import type { ExamDoc } from '../core/exam.js';
 import type { ExamExportOptions } from '../core/exam-doc.js';
 import type { OnlineFormConfig } from '../core/online-exam.js';
 import type { OnlineColumnMap } from '../core/online-import.js';
+import type { LocalRoomMode, LocalRoomPhase, LocalRoomState, StopLocalRoomResult } from '../main/local-exam-server.js';
 import type { CaseChange, CaseRevertRequest } from '../core/cases.js';
 import type { AnswerKey, Case, EssayFeedback, MaskRect, Student, Transcript, TranscribeMode, UploadRecord } from '../core/types.js';
 import type { ChangedAnswerCase } from '../core/unit-map.js';
@@ -80,6 +81,7 @@ export interface ExamVariantResultView { 이름: string; 문항: ExamDoc['문항
 export interface OnlineLinkView { url: string; code: string; bytes: number; qrOk: boolean }
 export interface OnlineImportPreviewView { headers: string[]; sampleRows: string[][]; totalRows: number; guessedMap: OnlineColumnMap; examCodes: string[] }
 export interface OnlineImportResultView { 추가: number; 건너뜀: number; 경고: string[]; 엑셀?: string; 엑셀오류?: string }
+export type { LocalRoomMode, LocalRoomPhase, LocalRoomState, StopLocalRoomResult };
 /** 다시확인: 다시 판정(규칙·모델)이 이미 확인한 판정을 바꿔 확인을 푼 장. 다시 판정만 채운다 */
 export interface RejudgeResult { 바뀐장: { page: number; 변경: string[] }[]; 다시확인?: number[]; 엑셀?: string; 엑셀오류?: string }
 export interface JudgeResult extends RejudgeResult { failed: { page: number; error: string }[] }
@@ -115,7 +117,7 @@ export const CHANNELS = {
   secretView: 'secret:view', secretSet: 'secret:set', secretClear: 'secret:clear', secretTest: 'secret:test',
   cliStatus: 'cli:status', cliLogin: 'cli:login', cliInstall: 'cli:install',
   listSets: 'set:list', createSet: 'set:create', deleteSet: 'set:delete', listTrash: 'trash:list', restoreSet: 'trash:restore', purgeSet: 'trash:purge', readSet: 'set:read', saveKey: 'set:save-key', importKey: 'set:import-key', exportKey: 'set:export-key', attachSource: 'set:attach-source', readSourceText: 'set:source-text', saveSourceText: 'set:save-source-text', exportAnswerPdf: 'set:export-answer-pdf', exportCriteria: 'set:export-criteria',
-  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', examAudit: 'exam:audit', examVariant: 'exam:variant', exportExam: 'exam:export', createSetFromExam: 'exam:create-set', inspectOnlineForm: 'online:inspect-form', buildOnlineLink: 'online:build-link', previewOnlineImport: 'online:preview-import', commitOnlineImport: 'online:commit-import', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
+  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', examAudit: 'exam:audit', examVariant: 'exam:variant', exportExam: 'exam:export', createSetFromExam: 'exam:create-set', inspectOnlineForm: 'online:inspect-form', buildOnlineLink: 'online:build-link', previewOnlineImport: 'online:preview-import', commitOnlineImport: 'online:commit-import', localExamStart: 'local-exam:start', localExamState: 'local-exam:state', localExamPhase: 'local-exam:phase', localExamAllowResubmit: 'local-exam:resubmit', localExamSelectIp: 'local-exam:select-ip', localExamStop: 'local-exam:stop', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
   saveTranscript: 'review:save', buildResult: 'review:build-result', openResult: 'review:open-result', buildCumulative: 'review:build-cumulative', setUnitResults: 'review:unit-results',
   setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', findAnswerRegionsMulti: 'ai:find-regions-multi', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
   applyCase: 'case:apply', revertCase: 'case:revert', removeCase: 'case:remove', rejudge: 'judge:rule', judgeWithModel: 'judge:model', feedbackPage: 'feedback:page', feedbackAll: 'feedback:all',
@@ -172,6 +174,12 @@ export interface GeulnunApi {
   buildOnlineLink(input: { 폴더?: string; doc?: ExamDoc; nameRequired?: boolean; variant?: string; form?: OnlineFormConfig | null; code?: string }): Promise<OnlineLinkView>;
   previewOnlineImport(폴더: string, filePath: string): Promise<OnlineImportPreviewView>;
   commitOnlineImport(폴더: string, filePath: string, map: OnlineColumnMap, examCodeFilter?: string): Promise<OnlineImportResultView>;
+  localExamStart(폴더: string, opts: { mode: LocalRoomMode; nameRequired?: boolean; waitBeforeStart?: boolean; onlyVerifiedFeedback?: boolean; variant?: string }): Promise<LocalRoomState>;
+  localExamState(): Promise<LocalRoomState | null>;
+  localExamPhase(phase: LocalRoomPhase): Promise<LocalRoomState>;
+  localExamAllowResubmit(studentKey: string): Promise<LocalRoomState>;
+  localExamSelectIp(ip: string): Promise<LocalRoomState>;
+  localExamStop(): Promise<StopLocalRoomResult>;
   extractText(name: string, data: ArrayBuffer): Promise<string>;
   reviseKey(input: { 글: string; 문제: string; 지문?: string; 문제그림?: ArrayBuffer[]; 지문그림?: ArrayBuffer[]; 현재: { 정량: AnswerKey['정량']; 정성: AnswerKey['정성'] }; 지시: string; 앞선지시?: string[] }): Promise<KeyDraftResult>;   // txt·hwpx에서 글만(hwp·docx는 안내 오류)
   tryPage(폴더: string, jpeg: ArrayBuffer): Promise<Transcript>;

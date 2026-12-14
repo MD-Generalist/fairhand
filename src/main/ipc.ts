@@ -28,6 +28,7 @@ import type { OnlineColumnMap } from '../core/online-import.js';
 import { criteriaFile, examExportFile, writeCriteriaFile } from './criteria.js';
 import { createSetFromExam } from './exam.js';
 import { buildOnlineLinkForSet, commitOnlineImport, inspectGoogleFormUrl, previewOnlineImport } from './online.js';
+import type { LocalExamServer, LocalRoomMode, LocalRoomPhase } from './local-exam-server.js';
 import type { PrintDocs } from './protocols.js';
 import { notifyArgs } from './notify.js';
 
@@ -35,7 +36,7 @@ import { notifyArgs } from './notify.js';
 const MAX_SOURCE_CHARS = 100_000;
 const LINKS: Record<ExternalLink, string> = { install: 'https://code.claude.com/docs/ko/setup', codexInstall: 'https://developers.openai.com/codex/cli', geminiKey: 'https://aistudio.google.com/apikey', openaiKey: 'https://platform.openai.com/api-keys', privacy: 'https://github.com/blueshadow62/fairhand/blob/main/PRIVACY.md', guide: 'https://github.com/blueshadow62/fairhand#readme', releases: 'https://github.com/blueshadow62/fairhand/releases/latest', onlineFormTemplate: ONLINE_FORM_TEMPLATE_URL };
 
-export interface IpcDeps { bridge: EngineBridge; settings: SettingsStore; secrets: SecretStore; version: string; window: () => BrowserWindow | null; updater: Updater; sampleDir: string; printDocs: PrintDocs }
+export interface IpcDeps { bridge: EngineBridge; settings: SettingsStore; secrets: SecretStore; version: string; window: () => BrowserWindow | null; updater: Updater; sampleDir: string; printDocs: PrintDocs; localExam: LocalExamServer }
 
 async function wrap<T>(fn: () => Promise<T>): Promise<IpcResult<T>> {
   try { return { ok: true, value: await fn() }; }
@@ -246,6 +247,35 @@ export function registerIpc(d: IpcDeps): void {
       version: d.version,
     });
   });
+  h(CHANNELS.localExamStart, async (폴더: string, opts: { mode?: unknown; nameRequired?: unknown; waitBeforeStart?: unknown; onlyVerifiedFeedback?: unknown; variant?: unknown }) => {
+    const mode: LocalRoomMode = opts?.mode === 'feedback' ? 'feedback' : 'exam';
+    const dir = await setDir(폴더);
+    return d.localExam.start({
+      setDir: dir,
+      setFolder: path.basename(dir),
+      mode,
+      nameRequired: opts?.nameRequired !== false,
+      waitBeforeStart: opts?.waitBeforeStart === true,
+      onlyVerifiedFeedback: opts?.onlyVerifiedFeedback !== false,
+      variant: typeof opts?.variant === 'string' && opts.variant ? opts.variant : undefined,
+      roster: await roster().catch(() => null),
+      version: d.version,
+    });
+  });
+  h(CHANNELS.localExamState, async () => d.localExam.getState());
+  h(CHANNELS.localExamPhase, async (phase: unknown) => {
+    if (phase !== 'waiting' && phase !== 'open' && phase !== 'closed') throw new DataError('잘못된 시험실 상태입니다');
+    return d.localExam.setPhase(phase as LocalRoomPhase);
+  });
+  h(CHANNELS.localExamAllowResubmit, async (studentKey: unknown) => {
+    if (typeof studentKey !== 'string' || !studentKey.trim()) throw new DataError('학생 정보가 잘못되었습니다');
+    return d.localExam.allowResubmit(studentKey.trim());
+  });
+  h(CHANNELS.localExamSelectIp, async (ip: unknown) => {
+    if (typeof ip !== 'string' || !ip.trim()) throw new DataError('IP 주소가 잘못되었습니다');
+    return d.localExam.selectIp(ip.trim());
+  });
+  h(CHANNELS.localExamStop, async () => d.localExam.stop());
   h(CHANNELS.extractText, async (name: string, data: ArrayBuffer) => (await import('../core/hwpx.js')).extractText(name, Buffer.from(data)));
   h(CHANNELS.tryPage, async (폴더: string, jpeg: ArrayBuffer) => d.bridge.tryPage(await setDir(폴더), Buffer.from(jpeg)));
   // 렌더러가 보낸 값은 형이 아니라 검사로 믿는다: 쪽 번호는 1 이상 정수만 파일 이름이 된다

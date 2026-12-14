@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, protocol, safeStorage, session } from 'electr
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EngineBridge } from './engine-bridge.js';
+import { LocalExamServer } from './local-exam-server.js';
 import { maskJpegNative } from './mask.js';
 import { registerIpc } from './ipc.js';
 import { installLog } from './log.js';
@@ -49,12 +50,13 @@ app.whenReady().then(async () => {
     return settingsCache;
   };
   const printDocs = new PrintDocs(); // 채점 기준 안내문 PDF를 숨은 창에서 인쇄할 동안만 든다
+  const localExam = new LocalExamServer();
   const menu = menuTemplate(process.platform); // Windows는 메뉴 없음, 맥은 단축키용 최소 메뉴
   Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
   registerProtocols(protocol, { html: path.join(ROOT, 'src', 'renderer'), dist: path.join(ROOT, 'dist', 'src'), pdfjs: path.join(ROOT, 'node_modules', 'pdfjs-dist', 'build'), fonts: path.join(ROOT, 'resources', 'fonts') },
     () => settingsCache.학기폴더, printDocs);
   await pathFixed; // 화면이 AI 도구 상태를 묻기 전에
-  registerIpc({ bridge, settings, secrets, version: app.getVersion(), window: () => win, updater, sampleDir: SAMPLE_DIR(ROOT), printDocs });
+  registerIpc({ bridge, settings, secrets, version: app.getVersion(), window: () => win, updater, sampleDir: SAMPLE_DIR(ROOT), printDocs, localExam });
 
   session.defaultSession.webRequest.onHeadersReceived((details, cb) => cb({ responseHeaders: { ...details.responseHeaders,
     'Content-Security-Policy': [CSP] } }));
@@ -71,7 +73,8 @@ app.whenReady().then(async () => {
   win.webContents.on('will-navigate', (e, url) => { if (url !== APP_URL) e.preventDefault(); });
   // 메뉴가 없어도 개발자 도구는 F12로(문제 보고용)
   win.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'F12') win?.webContents.toggleDevTools(); });
-  win.on('closed', () => { bridge.cancel(); win = null; });
+  win.on('closed', () => { bridge.cancel(); void localExam.stop(); win = null; });
+  app.on('before-quit', () => { void localExam.stop(); });
   await win.loadURL(APP_URL);
 });
 app.on('window-all-closed', () => app.quit());

@@ -17,6 +17,7 @@ import { essayStatus, keyLine, orderFreeLine } from '../lib/item-review.js';
 import { applyFilter, missingStudents, toItems, type Filter } from '../lib/review-filter.js';
 import { makeGuard, makeLeaveGuard, tag } from '../lib/screen-utils.js';
 import { openAnswerPdfDialog } from './answer-pdf.js';
+import { openLocalExamDialog } from './local-exam.js';
 import { askCaseRecord } from './case-confirm.js';
 import { createItemPane } from './item-review.js';
 
@@ -142,6 +143,11 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     // PDF 창에서 답 칸을 한꺼번에 잡아 저장하면 검토 화면(문항별 잘라 보기, 답 자리 띠)도 새 답 칸으로 다시 그린다
     openAnswerPdfDialog(d, { onRegionsSaved: key => { if (data?.폴더 !== d.폴더) return; data.key = key; clearCrops(); item.render(data); } });
   }) }, t('review.answerPdf'));
+  const shareResultBtn = el('button', { onclick: () => guard(async () => {
+    if (!data || !(await leaveOk())) return;
+    const d = await api.readSet(data.폴더);
+    openLocalExamDialog(ctx, d, { defaultMode: 'feedback' });
+  }) }, t('local.shareFeedbackBtn'));
 
   // ── 그림 칸과 전사 칸 사이를 끌어 너비 바꾸기. 두 칸의 최소 너비는 CSS(minmax)가 지킨다 ──
   const EDITOR_PREF = 'geulnun.review.editorWidth';
@@ -216,7 +222,7 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
     data = d;
     // 머리 줄은 비우지 않고 제목만 바꾼다. 문항별 검토는 판정마다 다시 읽어서, 비웠다 채우면 화면이 위아래로 튄다
     title.textContent = t('review.title', { name: 폴더 });
-    if (!top.firstChild) put(top, seg, title, rebuildBtn, pdfBtn); // 누가기록은 세트 하나가 아닌 학기 전체의 일이라 시작 화면의 세트 현황에서 만든다
+    if (!top.firstChild) put(top, seg, title, rebuildBtn, pdfBtn, shareResultBtn); // 누가기록은 세트 하나가 아닌 학기 전체의 일이라 시작 화면의 세트 현황에서 만든다
     renderFilters();
     const pages = order();
     const target = keepPage !== undefined && pages.includes(keepPage) ? keepPage : T && pages.includes(T.page) ? T.page : pages[0];
