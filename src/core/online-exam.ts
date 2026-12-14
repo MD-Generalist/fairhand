@@ -3,19 +3,11 @@ import type { ExamDoc, ExamItem } from './exam.js';
 import { itemPoints } from './exam-check.js';
 import { essayQuestions, unitPoints } from './key.js';
 import { DataError, type AnswerKey } from './types.js';
+export { isGoogleFormPublicUrl } from '../shared/online-url.js';
 
 export const ONLINE_EXAM_BASE_URL = 'https://blueshadow62.github.io/fairhand/exam/';
 /** 글눈 공식 구글 설문지 템플릿(사본 만들기 전용, 뷰어 공유 폴더에 보관) */
 export const ONLINE_FORM_TEMPLATE_URL = 'https://docs.google.com/forms/d/1cNDKXP-a3xV0gDZBtKlnawL-1ModyNsgjcd0wJQdSs0/copy';
-
-/** 클립보드 자동 감지용: 구글 설문지 공개 응답 링크(viewform / formResponse / forms.gle 단축 링크)인지 검사 */
-export function isGoogleFormPublicUrl(raw: string): boolean {
-  let u: URL;
-  try { u = new URL(raw.trim()); } catch { return false; }
-  if (u.protocol !== 'https:') return false;
-  if (u.hostname === 'forms.gle' && /^\/[a-zA-Z0-9_-]{4,}$/.test(u.pathname)) return true;
-  return u.hostname === 'docs.google.com' && /^\/forms\/d\/e\/[a-zA-Z0-9_-]+/.test(u.pathname);
-}
 
 /** 교사의 구글 설문지(Google Form) 제출 설정. 한 번 설정해 두면 모든 시험에 재사용한다 */
 export interface OnlineFormConfig {

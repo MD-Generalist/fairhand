@@ -1,6 +1,7 @@
 import type { ExamDoc } from '../../core/exam.js';
 import { essayQuestions } from '../../core/key.js';
-import { isGoogleFormPublicUrl, type OnlineFormConfig } from '../../core/online-exam.js';
+import type { OnlineFormConfig } from '../../core/online-exam.js';
+import { isGoogleFormPublicUrl } from '../../shared/online-url.js';
 import type { OnlineColumnMap } from '../../core/online-import.js';
 import type { OnlineImportPreviewView, OnlineImportResultView, OnlineLinkView, SetData } from '../../shared/ipc.js';
 import type { Ctx } from '../app.js';

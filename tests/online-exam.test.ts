@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import type { ExamDoc } from '../src/core/exam.js';
@@ -335,4 +336,38 @@ test('정답표만 저장된 세트(원본/출제.json 없음)에서도 온라�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('렌더러 런타임 모듈 그래프에는 node:* 내장 모듈이나 외부 패키지 import가 섞이지 않는다', async () => {
+  const distSrc = resolve('dist/src');
+  const root = join(distSrc, 'renderer');
+  const files: string[] = [];
+  async function walk(d: string): Promise<void> {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (p.endsWith('.js')) files.push(p);
+    }
+  }
+  await walk(root);
+  assert.ok(files.length > 0);
+  const seen = new Set<string>();
+  const bad: string[] = [];
+  async function trace(file: string, chain: string[]): Promise<void> {
+    if (seen.has(file)) return;
+    seen.add(file);
+    if (!existsSync(file)) { bad.push(`MISSING: ${chain.join(' -> ')}`); return; }
+    const txt = await readFile(file, 'utf8');
+    for (const m of txt.matchAll(/(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']/g)) {
+      const spec = m[1]!;
+      if (spec.startsWith('node:') || (!spec.startsWith('.') && !spec.startsWith('/'))) {
+        bad.push(`NODE/BARE: ${[...chain, spec].join(' -> ')}`);
+      } else if (!spec.startsWith('/pdfjs/')) {
+        const next = resolve(dirname(file), spec);
+        await trace(next, [...chain, relative(distSrc, next)]);
+      }
+    }
+  }
+  for (const f of files) await trace(f, [relative(distSrc, f)]);
+  assert.deepEqual(bad, []);
 });
