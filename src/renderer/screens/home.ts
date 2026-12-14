@@ -7,6 +7,7 @@ import { makeGuard } from '../lib/screen-utils.js';
 import { sameAsKind } from '../lib/badge.js';
 import { cliReady, guideVisible, keyReady } from '../lib/first-run.js';
 import { nextStep, stages, type NextStep, type Stage } from '../lib/set-progress.js';
+import { openExamWizard } from './exam-wizard.js';
 import { requestOpenSet } from './key.js';
 import { chooseSemester, cliStatusText, createDefaultSemester, showSettingsTab } from './settings.js';
 
@@ -47,14 +48,16 @@ export function mount(root: HTMLElement, ctx: Ctx): void {
       cumulativeBox.append(el('div', { class: 'band info' }, t('home.cumulativeMade'), ...r.파일.map(f => el('div', { class: 'row' }, el('span', { class: 'path' }, f), el('button', { onclick: () => api.revealPath(f).catch(e => showError(e.message)) }, t('common.reveal'))))));
     } finally { cumulativeBtn.disabled = false; }
   }) }, t('home.makeCumulative'));
+  const newExamBtn = el('button', { class: 'primary', onclick: () => openExamWizard(ctx) }, t('home.newExam'));
   root.append(
     el('div', { class: 'home-head' }, el('h1', {}, t('home.title')), el('div', { class: 'muted' }, t('home.tagline'))),
     guideBox,
-    el('div', { class: 'card home-board' }, el('div', { class: 'row' }, el('h3', {}, t('home.board')), cumulativeBtn), cumulativeBox, setsList),
+    el('div', { class: 'card home-board' }, el('div', { class: 'row' }, el('h3', {}, t('home.board')), newExamBtn, cumulativeBtn), cumulativeBox, setsList),
     el('div', { class: 'home-grid' },
       el('div', { class: 'card' }, el('h3', {}, t('home.steps')),
         el('div', { class: 'home-steps' },
-          el('button', { class: 'primary', onclick: () => goTo('key') }, t('home.step.key')),
+          el('button', { class: 'primary', onclick: () => openExamWizard(ctx) }, t('home.step.exam')),
+          el('button', { onclick: () => goTo('key') }, t('home.step.key')),
           el('button', { onclick: () => goTo('run') }, t('home.step.run')),
           el('button', { onclick: () => goTo('review') }, t('home.step.review')),
           el('button', { onclick: () => goTo('settings') }, t('home.step.settings')))),

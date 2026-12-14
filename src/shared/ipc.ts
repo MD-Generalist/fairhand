@@ -1,5 +1,6 @@
 import type { AnswerPdfOptions, AnswerPdfResult } from '../core/answer-pdf.js';
 import type { CriteriaOptions } from '../core/criteria.js';
+import type { ExamDoc } from '../core/exam.js';
 import type { CaseChange, CaseRevertRequest } from '../core/cases.js';
 import type { AnswerKey, Case, EssayFeedback, MaskRect, Student, Transcript, TranscribeMode, UploadRecord } from '../core/types.js';
 import type { ChangedAnswerCase } from '../core/unit-map.js';
@@ -63,6 +64,12 @@ export interface SaveKeyResult { key: AnswerKey; 정리: { 사례: { 옮김: num
 export interface ProgressEvent { page: number; done: number; total: number; inputTokens?: number; outputTokens?: number; error?: string; skipped?: boolean; ms?: number }
 export interface RunResult { ok: number[]; failed: { page: number; error: string }[]; skipped: number[]; 엑셀?: string; 엑셀오류?: string }
 export interface KeyDraftResult { 정량: AnswerKey['정량']; 정성: AnswerKey['정성']; 주의: string[] }
+/** 문항 출제 마법사의 AI 요청(그림은 JPEG ArrayBuffer)과 응답 */
+export interface ExamStageRequest {
+  원안: ExamDoc; 출제조건: string; 참고?: string; 그림?: ArrayBuffer[]; 모드?: '직접' | '생성';
+  지시?: string; 앞선지시?: string[]; 수정?: boolean;
+}
+export interface ExamStageResult { 원안: ExamDoc; 점검: string[] }
 /** 다시확인: 다시 판정(규칙·모델)이 이미 확인한 판정을 바꿔 확인을 푼 장. 다시 판정만 채운다 */
 export interface RejudgeResult { 바뀐장: { page: number; 변경: string[] }[]; 다시확인?: number[]; 엑셀?: string; 엑셀오류?: string }
 export interface JudgeResult extends RejudgeResult { failed: { page: number; error: string }[] }
@@ -98,7 +105,7 @@ export const CHANNELS = {
   secretView: 'secret:view', secretSet: 'secret:set', secretClear: 'secret:clear', secretTest: 'secret:test',
   cliStatus: 'cli:status', cliLogin: 'cli:login', cliInstall: 'cli:install',
   listSets: 'set:list', createSet: 'set:create', deleteSet: 'set:delete', listTrash: 'trash:list', restoreSet: 'trash:restore', purgeSet: 'trash:purge', readSet: 'set:read', saveKey: 'set:save-key', importKey: 'set:import-key', exportKey: 'set:export-key', attachSource: 'set:attach-source', readSourceText: 'set:source-text', saveSourceText: 'set:save-source-text', exportAnswerPdf: 'set:export-answer-pdf', exportCriteria: 'set:export-criteria',
-  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
+  draftKey: 'ai:draft-key', reviseKey: 'ai:revise-key', examStimuli: 'exam:stimuli', examItems: 'exam:items', examRubric: 'exam:rubric', createSetFromExam: 'exam:create-set', extractText: 'file:extract-text', tryPage: 'ai:try-page', startRun: 'run:start', cancelRun: 'run:cancel', progress: 'run:progress', addPages: 'pages:add', deletePage: 'pages:delete', deletePages: 'pages:delete-many', recordUpload: 'pages:record-upload',
   saveTranscript: 'review:save', buildResult: 'review:build-result', openResult: 'review:open-result', buildCumulative: 'review:build-cumulative', setUnitResults: 'review:unit-results',
   setNameMask: 'set:name-mask', setIdentityMask: 'set:identity-mask', setAnswerRegion: 'set:answer-region', setAnswerRegions: 'set:answer-regions', findAnswerRegions: 'ai:find-regions', findAnswerRegionsMulti: 'ai:find-regions-multi', setEffort: 'set:effort', setTranscribeMode: 'set:transcribe-mode', matchRoster: 'roster:match',
   applyCase: 'case:apply', revertCase: 'case:revert', removeCase: 'case:remove', rejudge: 'judge:rule', judgeWithModel: 'judge:model', feedbackPage: 'feedback:page', feedbackAll: 'feedback:all',
@@ -144,6 +151,10 @@ export interface GeulnunApi {
   /** 저장된 정답표로 '채점 기준 안내문'(PDF·HWPX)을 만든다. 저장 창에서 고른 경로를 돌려준다(그만두면 null) */
   exportCriteria(폴더: string, opts: CriteriaOptions): Promise<string | null>;
   draftKey(input: { 글: string; 문제: string; 지문?: string; 문제그림?: ArrayBuffer[]; 지문그림?: ArrayBuffer[] }): Promise<KeyDraftResult>;   // 그림은 JPEG
+  examStimuli(input: ExamStageRequest): Promise<ExamStageResult>;
+  examItems(input: ExamStageRequest): Promise<ExamStageResult>;
+  examRubric(input: ExamStageRequest): Promise<ExamStageResult>;
+  createSetFromExam(doc: ExamDoc): Promise<SetInfo>;
   extractText(name: string, data: ArrayBuffer): Promise<string>;
   reviseKey(input: { 글: string; 문제: string; 지문?: string; 문제그림?: ArrayBuffer[]; 지문그림?: ArrayBuffer[]; 현재: { 정량: AnswerKey['정량']; 정성: AnswerKey['정성'] }; 지시: string; 앞선지시?: string[] }): Promise<KeyDraftResult>;   // txt·hwpx에서 글만(hwp·docx는 안내 오류)
   tryPage(폴더: string, jpeg: ArrayBuffer): Promise<Transcript>;

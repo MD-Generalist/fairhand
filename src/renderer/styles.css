@@ -619,6 +619,39 @@ dialog.answer-pdf .region-note > span { flex: 1 1 240px; min-width: 0; }
 .chat-msg.ai { align-self: flex-start; background: var(--surface-3); }
 .chat-row .chat-input { flex: 1; min-width: 200px; }
 
+/* ── 새 시험 출제 마법사(4단계 모달) ── */
+dialog.exam-wizard { margin: 2vh auto auto; width: min(1120px, 95vw); height: 92vh; max-height: 92vh; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); color: var(--text); box-shadow: 0 12px 40px var(--shadow); }
+dialog.exam-wizard[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.exam-wizard::backdrop { background: rgba(10, 14, 20, .5); }
+dialog.exam-wizard .ew-head { display: flex; align-items: center; gap: 8px; }
+dialog.exam-wizard .ew-head h3 { margin: 0; }
+dialog.exam-wizard .ew-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+dialog.exam-wizard .ew-step { padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-m); }
+dialog.exam-wizard .ew-step.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font-weight: 700; }
+dialog.exam-wizard .ew-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding-right: 4px; }
+dialog.exam-wizard .ew-section { display: flex; flex-direction: column; gap: 10px; }
+dialog.exam-wizard .ew-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; }
+dialog.exam-wizard .ew-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px 12px; }
+dialog.exam-wizard .ew-grid label, dialog.exam-wizard .ew-grid-2 label, dialog.exam-wizard .ew-block { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-s); color: var(--text-2); }
+dialog.exam-wizard :is(input, select, textarea) { width: 100%; font-size: var(--fs-m); color: var(--text); }
+dialog.exam-wizard .ew-kdot { flex-wrap: wrap; gap: 6px 12px; }
+dialog.exam-wizard .ew-kdot label, dialog.exam-wizard .ew-inline { flex-direction: row; align-items: center; width: auto; gap: 4px; color: var(--text); }
+dialog.exam-wizard .ew-kdot input { width: auto; }
+dialog.exam-wizard .ew-num { width: 72px; }
+dialog.exam-wizard .ew-id { width: 76px; }
+dialog.exam-wizard .ew-card { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+dialog.exam-wizard .ew-list { margin: 4px 0 0; padding-left: 18px; }
+dialog.exam-wizard .ew-panel { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
+dialog.exam-wizard .ew-hist { font-size: var(--fs-s); }
+dialog.exam-wizard .ew-table { width: 100%; border-collapse: collapse; }
+dialog.exam-wizard .ew-table th, dialog.exam-wizard .ew-table td { padding: 4px; border-bottom: 1px solid var(--line-2); text-align: left; }
+dialog.exam-wizard .ew-samples { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
+dialog.exam-wizard .ew-sample { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--surface-2); }
+dialog.exam-wizard .ew-nav { padding-top: 8px; border-top: 1px solid var(--line-2); }
+dialog.exam-wizard .ew-foot { min-height: 28px; margin: 0; }
+dialog.exam-wizard .ew-status { flex: 1; font-size: var(--fs-m); color: var(--text-2); }
+dialog.exam-wizard .ew-status.error { color: var(--bad); }
+
 /* 휴지통 */
 .trash { border: 1px dashed var(--line); border-radius: 8px; padding: 8px; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
 .trash-item { padding: 6px 8px; background: var(--surface-2); border-radius: 6px; }

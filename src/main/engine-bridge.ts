@@ -16,6 +16,7 @@ import { CODEX, CodexProvider, codexEnv, codexStatus, locateCodex } from '../eng
 import { childEnv } from '../engine/env.js';
 import { GEMINI, GeminiProvider, testGeminiKey } from '../engine/gemini.js';
 import { OPENAI, OpenAIProvider, testOpenAIKey } from '../engine/openai.js';
+import { draftExamItems, draftExamRubric, draftStimuli, reviseExamItems, reviseExamRubric, reviseStimuli, type ExamInput, type ExamResult } from '../engine/exam.js';
 import { essayFeedback } from '../engine/feedback.js';
 import { judgePage } from '../engine/judge.js';
 import { draftKey, reviseKeyDraft, type KeyDraftInput, type KeyReviseInput } from '../engine/keydraft.js';
@@ -175,6 +176,14 @@ export class EngineBridge {
   async reviseKey(input: KeyReviseInput): Promise<KeyDraftResult> {
     if (!input.지시.trim()) throw new DataError('수정 지시가 비었습니다');
     return this.exclusive(async signal => reviseKeyDraft(await this.provider(), { ...input, effort: input.effort ?? await this.effort() }, signal));
+  }
+
+  /** 문항 출제 마법사의 3단계(제시자료 → 문항 → 채점기준·예시답안) 생성 및 말로 수정 */
+  async runExamStage(stage: 'stimuli' | 'items' | 'rubric', revise: boolean, input: ExamInput): Promise<ExamResult> {
+    const fn = stage === 'stimuli' ? (revise ? reviseStimuli : draftStimuli)
+      : stage === 'items' ? (revise ? reviseExamItems : draftExamItems)
+      : (revise ? reviseExamRubric : draftExamRubric);
+    return this.exclusive(async signal => fn(await this.provider(), { ...input, effort: input.effort ?? await this.effort() }, signal));
   }
 
   private async roster(): Promise<Student[] | null> {

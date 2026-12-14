@@ -10,7 +10,7 @@ import { appendUpload, loadSet, loadUploads, listPages, readSourceText, removePa
 import { parseTranscript } from '../core/transcript.js';
 import { DataError, type AnswerKey, type MaskRect, type UploadRecord } from '../core/types.js';
 import { EngineError, userFacingMessage } from '../engine/provider.js';
-import { CHANNELS, type ExternalLink, type IpcResult, type SaveKeyResult, type SetInfo } from '../shared/ipc.js';
+import { CHANNELS, type ExamStageRequest, type ExternalLink, type IpcResult, type SaveKeyResult, type SetInfo } from '../shared/ipc.js';
 import type { EngineBridge } from './engine-bridge.js';
 import { leaveChoice, leaveDialogOptions, pickFileOptions, type PickKind } from './dialogs.js';
 import { listSets, nextPageNumber, pageFile, pagesToDelete, resolveSetDir, uniqueFolderName } from './paths.js';
@@ -22,6 +22,7 @@ import type { Updater } from './update.js';
 import { copySampleSet, makeDefaultSemester } from './sample.js';
 import { exportAnswerPdf } from './answer-pdf.js';
 import { criteriaFile, writeCriteriaFile } from './criteria.js';
+import { createSetFromExam } from './exam.js';
 import type { PrintDocs } from './protocols.js';
 import { notifyArgs } from './notify.js';
 
@@ -182,6 +183,15 @@ export function registerIpc(d: IpcDeps): void {
     const imgs = (a?: ArrayBuffer[]) => (a ?? []).map(b => Buffer.from(b).toString('base64'));
     return d.bridge.reviseKey({ 글: input.글, 문제: input.문제, 지문: input.지문, 문제그림: imgs(input.문제그림), 지문그림: imgs(input.지문그림), 현재: input.현재, 지시: input.지시, 앞선지시: input.앞선지시?.slice(-5) });
   });
+  const examInput = (input: ExamStageRequest) => {
+    const 그림 = (input.그림 ?? []).map(b => Buffer.from(b).toString('base64'));
+    if (그림.length > 40) throw new DataError('그림은 모두 합쳐 40장까지만 보낼 수 있습니다');
+    return { 원안: input.원안, 출제조건: input.출제조건, 참고: input.참고, 그림: 그림.length ? 그림 : undefined, 모드: input.모드, 지시: input.지시, 앞선지시: input.앞선지시?.slice(-5) };
+  };
+  h(CHANNELS.examStimuli, (input: ExamStageRequest) => d.bridge.runExamStage('stimuli', input.수정 === true, examInput(input)));
+  h(CHANNELS.examItems, (input: ExamStageRequest) => d.bridge.runExamStage('items', input.수정 === true, examInput(input)));
+  h(CHANNELS.examRubric, (input: ExamStageRequest) => d.bridge.runExamStage('rubric', input.수정 === true, examInput(input)));
+  h(CHANNELS.createSetFromExam, async (raw: unknown): Promise<SetInfo> => createSetFromExam(await semester(), raw));
   h(CHANNELS.extractText, async (name: string, data: ArrayBuffer) => (await import('../core/hwpx.js')).extractText(name, Buffer.from(data)));
   h(CHANNELS.tryPage, async (폴더: string, jpeg: ArrayBuffer) => d.bridge.tryPage(await setDir(폴더), Buffer.from(jpeg)));
   // 렌더러가 보낸 값은 형이 아니라 검사로 믿는다: 쪽 번호는 1 이상 정수만 파일 이름이 된다
